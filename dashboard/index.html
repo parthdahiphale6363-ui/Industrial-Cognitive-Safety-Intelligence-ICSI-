@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sentinel Vision Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <h1>Sentinel Vision Dashboard (Prototype)</h1>
+    </header>
+    
+    <div class="container">
+        <!-- Video Processing -->
+        <section id="video-section" class="panel" data-feature="phase6_training">
+            <h2>Process Video</h2>
+            <p>Select a video to process through the YOLO pipeline.</p>
+            <div class="input-group">
+                <input type="text" id="video-path" placeholder="/path/to/video.mp4">
+                <button id="btn-process-video">Process Video</button>
+            </div>
+            <div id="video-status" class="status-msg"></div>
+        </section>
+
+        <!-- Events Timeline -->
+        <section id="events-section" class="panel" data-feature="phase1_events">
+            <h2>Events Timeline <small>(Showing latest 100 max)</small></h2>
+            <button id="btn-load-events">Refresh Events</button>
+            <ul id="event-list">
+                <!-- Populated by JS -->
+            </ul>
+        </section>
+
+        <!-- Rule Testing -->
+        <section id="rules-section" class="panel" data-feature="phase4_rules">
+            <h2>Natural Language Rules</h2>
+            <p>Write a safety rule and backtest it against recorded events.</p>
+            <textarea id="rule-input" rows="3" placeholder="e.g. If TorsoAngle > 45 and FallSpeed > 0 then WORKER_FALL"></textarea>
+            <div class="input-group">
+                <button id="btn-test-rule">Compile & Backtest</button>
+            </div>
+            <pre id="rule-result" class="code-block"></pre>
+        </section>
+
+        <!-- Investigation Report -->
+        <section id="investigation-section" class="panel" data-feature="phase2_investigation">
+            <h2>AI Investigator</h2>
+            <p>Generate a root-cause report for an event ID.</p>
+            <div class="input-group">
+                <input type="text" id="investigate-id" placeholder="Event UUID">
+                <button id="btn-investigate">Run Investigation</button>
+            </div>
+            <pre id="investigate-result" class="code-block"></pre>
+        </section>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

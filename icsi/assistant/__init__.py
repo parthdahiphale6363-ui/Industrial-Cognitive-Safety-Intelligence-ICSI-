@@ -1,0 +1,3 @@
+"""
+icsi/assistant package.
+"""

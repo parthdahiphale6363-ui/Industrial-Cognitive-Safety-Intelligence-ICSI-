@@ -1,0 +1,12 @@
+{
+    "active_model_path": "yolov8n.pt",
+    "versions": [
+        {
+            "version_id": "v0.0.1",
+            "weights_path": "yolov8n.pt",
+            "map50": 0.0,
+            "timestamp": "2023-01-01T00:00:00Z",
+            "description": "Baseline untuned YOLOv8 Nano model"
+        }
+    ]
+}

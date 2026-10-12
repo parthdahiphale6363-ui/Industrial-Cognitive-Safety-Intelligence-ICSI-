@@ -1,0 +1,58 @@
+{
+    "incidents": [
+        {
+            "video_file": "fallen worker.mp4",
+            "event_id": "c5cc72cc-7dcd-41e6-9a07-259ac97f6955",
+            "type": "WORKER_FALL",
+            "timestamp": 13.68,
+            "root_cause_keywords": [
+                "slump",
+                "medical",
+                "collapse",
+                "faint",
+                "sudden",
+                "slip",
+                "trip"
+            ],
+            "description": "cannot determine"
+        },
+        {
+            "video_file": "fast_fall_test.mp4",
+            "event_id": "77f8660f-3dc9-44d7-9962-aa054b9937b1",
+            "type": "WORKER_FALL",
+            "timestamp": 1.67,
+            "root_cause_keywords": [
+                "trip",
+                "slip",
+                "sudden"
+            ],
+            "description": "cannot determine",
+            "expect_sparse": true
+        },
+        {
+            "video_file": "injured worker.mp4",
+            "event_id": "4d5b2f15-8cab-47f9-889c-e308d4faa313",
+            "type": "WORKER_FALL",
+            "timestamp": 2.6,
+            "root_cause_keywords": [
+                "collapse",
+                "trip",
+                "impact"
+            ],
+            "description": "cannot determine"
+        },
+        {
+            "video_file": "No helmet weared worker.mp4",
+            "event_id": "40732b31-fc1b-4243-afa0-7b795c59d29b",
+            "type": "PPE_VIOLATION",
+            "timestamp": 0.0,
+            "root_cause_keywords": [
+                "helmet",
+                "hardhat",
+                "ppe",
+                "missing"
+            ],
+            "description": "cannot determine"
+        }
+    ]
+}

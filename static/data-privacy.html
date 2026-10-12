@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Data & Privacy - ICSI</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        body { padding: 40px; max-width: 800px; margin: 0 auto; color: #fff; background: #050608; font-family: 'Inter', sans-serif; }
+        h1 { color: #8b5cf6; }
+        .section { background: rgba(255,255,255,0.05); padding: 20px; border-radius: 8px; margin-bottom: 20px; border: 1px solid rgba(255,255,255,0.1); }
+        h2 { color: #f59e0b; font-size: 1.2rem; }
+        p { line-height: 1.6; color: #ccc; }
+        .legal-note { font-size: 0.8rem; color: #ef4444; border-left: 3px solid #ef4444; padding-left: 10px; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <h1>Data & Privacy Policy</h1>
+    
+    <div class="section">
+        <h2>Audio Monitoring & Distress Alerting</h2>
+        <p><strong>Raw Audio Retention:</strong> Raw audio chunks (captured in 4-second windows) are streamed to our transcription service and immediately discarded from memory once transcribed. We do not store raw `.wav` or `.mp3` files permanently on our servers.</p>
+        <p><strong>Transcript Retention:</strong> Transcripts are temporarily held in memory for keyword matching and distress classification. Alerts containing transcripts that trigger a distress condition are logged in the active queue and retained for up to 30 days for safety review by authorized personnel.</p>
+        <p><strong>Access Control:</strong> Only users with the "Safety Administrator" or "Plant Manager" role can access the active distress alert logs and historical incident transcripts.</p>
+        
+        <div class="legal-note">
+            <strong>OPERATIONAL REQUIREMENT:</strong> This text is a placeholder pending formal legal review. It is the deployer's responsibility to ensure physical on-floor notification (such as visible signage) and worker briefing regarding audio monitoring before activating this feature in a production environment. The software alone does not guarantee legal compliance.
+        </div>
+    </div>
+    
+    <a href="index.html" style="color: #3b82f6; text-decoration: none;">&larr; Back to Dashboard</a>
+</body>
+</html>

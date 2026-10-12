@@ -1,0 +1,13 @@
+# YOLOv8 format dataset configuration for PPE detection
+path: ../datasets/ppe_dataset # dataset root dir
+train: images/train
+val: images/val
+test: images/test
+
+# Classes expected by our pipeline
+names:
+  0: person
+  1: hardhat
+  2: vest
+  3: mask
+  4: glasses

@@ -1,0 +1,79 @@
+{
+  "_comment": "Feature flags for ICSI platform. All flags default to false (OFF). Enable per-feature after the corresponding phase is approved and tested.",
+  "_version": "0.1.0",
+  "_last_updated": "2026-09-27",
+
+  "phase1_events": {
+    "_description": "Phase 1: SQLite event store, scene-graph export, hash chain",
+    "enabled": false,
+    "sqlite_db_path": "data/icsi_events.db",
+    "hash_chain_enabled": true,
+    "scene_graph_export_enabled": false,
+    "evidence_clip_enabled": false,
+    "evidence_clip_window_seconds": 5
+  },
+
+  "phase2_investigation": {
+    "_description": "Phase 2: Background whole-video processing, worker-wise reports, PDF export",
+    "enabled": false,
+    "adaptive_frame_sampling": false,
+    "face_blur_on_export": true,
+    "track_stitching_enabled": false,
+    "pdf_export_enabled": false
+  },
+
+  "phase3_condition": {
+    "_description": "Phase 3: Worker condition monitor (fall, unresponsive, inactivity, sleeping)",
+    "enabled": false,
+    "pose_model": "yolov8n-pose",
+    "fall_detection_enabled": true,
+    "inactivity_detection_enabled": false,
+    "sleep_detection_enabled": false,
+    "idle_threshold_seconds": 30,
+    "unresponsive_threshold_seconds": 60,
+    "rest_zones": []
+  },
+
+  "phase4_rules": {
+    "_description": "Phase 4: Natural-language safety rule DSL + engine",
+    "enabled": false,
+    "rule_compiler_enabled": true,
+    "rule_engine_enabled": true,
+    "backtest_enabled": true
+  },
+
+  "phase5_investigator": {
+    "_description": "Phase 5: Agentic investigator with tool-calling loop",
+    "enabled": false,
+    "max_agent_steps": 10,
+    "tool_trace_logging": true
+  },
+
+  "phase6_training": {
+    "_description": "Phase 6: Training pipeline and model registry",
+    "enabled": false,
+    "active_model_weights": "icsi/models/",
+    "model_registry_path": "training/registry/",
+    "wandb_logging": false
+  },
+
+  "phase7_synth": {
+    "_description": "Phase 7: Synthetic near-miss scene-graph generator",
+    "enabled": false,
+    "num_synthetic_scenes": 1000
+  },
+
+  "phase8_causal": {
+    "_description": "Phase 8: Causal risk analysis with DoWhy",
+    "enabled": false,
+    "causal_graph_config": "icsi/causal/causal_graph.json",
+    "min_data_points_for_claim": 100
+  },
+
+  "phase9_adapt": {
+    "_description": "Phase 9: Per-site adaptation (pseudo-labelling, fine-tune gate)",
+    "enabled": false,
+    "pseudo_label_confidence_threshold": 0.85,
+    "human_review_queue_enabled": false
+  }
+}

@@ -1,0 +1,212 @@
+"""
+icsi/pose_estimator.py — Human Pose Estimation Layer for ICSI Platform.
+
+Provides body keypoints and spatial orientation analysis for tracked workers.
+Associates keypoint structures with ByteTrack Worker IDs (e.g. W-001).
+"""
+import logging
+import math
+import numpy as np
+from typing import Dict, List, Any, Optional, Tuple
+
+logger = logging.getLogger("icsi.pose_estimator")
+
+# COCO 17-keypoint index map
+COCO_KEYPOINTS = [
+    "nose", "left_eye", "right_eye", "left_ear", "right_ear",
+    "left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+    "left_wrist", "right_wrist", "left_hip", "right_hip",
+    "left_knee", "right_knee", "left_ankle", "right_ankle"
+]
+
+class PoseEstimator:
+    """
+    Lightweight pose estimation engine supporting:
+    - Ultralytics Pose models (yolov8n-pose / yolo11n-pose)
+    - Fallback geometric keypoint estimation when pose model is offline
+    """
+
+    def __init__(self, model_path: str = "yolov8n-pose.pt"):
+        self.model = None
+        self.model_loaded = False
+        self.model_path = model_path
+        self._init_model()
+
+    def _init_model(self):
+        """Attempt to load Ultralytics pose model."""
+        try:
+            from ultralytics import YOLO
+            self.model = YOLO(self.model_path)
+            self.model_loaded = True
+            logger.info(f"PoseEstimator loaded model: {self.model_path}")
+        except Exception as e:
+            logger.warning(f"Pose model load notice ({e}). Geometric fallback pose estimator enabled.")
+            self.model = None
+            self.model_loaded = False
+
+    def estimate_pose(self, image: np.ndarray, worker_bbox: List[float]) -> Dict[str, Any]:
+        """
+        Estimate 17 COCO pose keypoints for a worker bounding box [x1, y1, x2, y2].
+
+        Returns:
+        {
+            "keypoints": {"nose": {"x": float, "y": float, "conf": float}, ...},
+            "torso_angle_deg": float,      # 0° = upright, 90° = horizontal lying down
+            "head_tilt_deg": float,       # head drop angle relative to shoulders
+            "is_horizontal": bool,        # True if torso_angle > 60°
+            "hip_center": [x, y],
+            "shoulder_center": [x, y],
+            "height_px": float,
+            "width_px": float,
+            "aspect_ratio": float,
+        }
+        """
+        x1, y1, x2, y2 = worker_bbox
+        w = max(1.0, x2 - x1)
+        h = max(1.0, y2 - y1)
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        aspect_ratio = w / h
+
+        keypoints = {}
+        torso_angle = 0.0
+
+        real_kp_count = 0
+        if self.model_loaded and self.model is not None and image is not None and image.size > 0:
+            try:
+                # Crop region around worker with 10% margin
+                img_h, img_w = image.shape[:2]
+                pad_w = w * 0.1
+                pad_h = h * 0.1
+                crop_x1 = max(0, int(x1 - pad_w))
+                crop_y1 = max(0, int(y1 - pad_h))
+                crop_x2 = min(img_w, int(x2 + pad_w))
+                crop_y2 = min(img_h, int(y2 + pad_h))
+
+                crop = image[crop_y1:crop_y2, crop_x1:crop_x2]
+                if crop.size > 0:
+                    results = self.model(crop, verbose=False, conf=0.25)
+                    if results and len(results) > 0 and results[0].keypoints is not None:
+                        kp_obj = results[0].keypoints
+                        if len(kp_obj.data) > 0:
+                            pts = kp_obj.data[0].cpu().numpy()  # [17, 3] (x, y, conf)
+                            for idx, name in enumerate(COCO_KEYPOINTS):
+                                if idx < len(pts):
+                                    kx = float(pts[idx][0]) + crop_x1
+                                    ky = float(pts[idx][1]) + crop_y1
+                                    kc = float(pts[idx][2])
+                                    if kc >= 0.25:
+                                        real_kp_count += 1
+                                    keypoints[name] = {"x": round(kx, 1), "y": round(ky, 1), "conf": round(kc, 2)}
+            except Exception as e:
+                logger.debug(f"Pose inference crop failed: {e}")
+
+        has_real_pose = (real_kp_count >= 3) if self.model_loaded else True
+
+        # If pose model is not available or keypoints were low confidence, generate geometric keypoint estimates
+        if not keypoints or len(keypoints) < 5:
+            keypoints = self._generate_geometric_keypoints(x1, y1, x2, y2)
+
+        # Compute body orientation angles and phone gesture
+        shoulder_center, hip_center, torso_angle, head_tilt = self._analyze_posture(keypoints, x1, y1, x2, y2)
+        is_phone_gesture = self._detect_phone_gesture(keypoints, h)
+
+        # Override or refine horizontal flag if aspect ratio > 1.4
+        is_horizontal = torso_angle > 55.0 or aspect_ratio > 1.4
+
+        return {
+            "keypoints": keypoints,
+            "torso_angle_deg": float(round(torso_angle, 1)),
+            "head_tilt_deg": float(round(head_tilt, 1)),
+            "is_horizontal": bool(is_horizontal),
+            "is_phone_gesture": bool(is_phone_gesture),
+            "has_real_pose": bool(has_real_pose),
+            "real_kp_count": int(real_kp_count),
+            "shoulder_center": [float(round(v, 1)) for v in shoulder_center],
+            "hip_center": [float(round(v, 1)) for v in hip_center],
+            "height_px": float(round(h, 1)),
+            "width_px": float(round(w, 1)),
+            "aspect_ratio": float(round(aspect_ratio, 2)),
+        }
+
+    def _detect_phone_gesture(self, keypoints: Dict[str, Any], h: float) -> bool:
+        """
+        Check if left or right wrist is positioned near head/ear/nose keypoints,
+        indicating cell phone calling or holding a device near the face.
+        """
+        if not keypoints:
+            return False
+
+        lw = keypoints.get("left_wrist")
+        rw = keypoints.get("right_wrist")
+        le = keypoints.get("left_ear") or keypoints.get("left_eye") or keypoints.get("nose")
+        re = keypoints.get("right_ear") or keypoints.get("right_eye") or keypoints.get("nose")
+
+        max_dist = max(25.0, h * 0.25)
+
+        if lw and lw.get("conf", 0) > 0.25 and le and le.get("conf", 0) > 0.25:
+            d_left = math.sqrt((lw["x"] - le["x"])**2 + (lw["y"] - le["y"])**2)
+            if d_left <= max_dist:
+                return True
+
+        if rw and rw.get("conf", 0) > 0.25 and re and re.get("conf", 0) > 0.25:
+            d_right = math.sqrt((rw["x"] - re["x"])**2 + (rw["y"] - re["y"])**2)
+            if d_right <= max_dist:
+                return True
+
+        return False
+
+    def _generate_geometric_keypoints(self, x1: float, y1: float, x2: float, y2: float) -> Dict[str, Any]:
+        """Geometric skeleton fallback derived from bounding box geometry."""
+        w = x2 - x1
+        h = y2 - y1
+        cx = (x1 + x2) / 2.0
+
+        return {
+            "nose": {"x": round(cx, 1), "y": round(y1 + h * 0.12, 1), "conf": 0.8},
+            "left_shoulder": {"x": round(cx - w * 0.25, 1), "y": round(y1 + h * 0.25, 1), "conf": 0.8},
+            "right_shoulder": {"x": round(cx + w * 0.25, 1), "y": round(y1 + h * 0.25, 1), "conf": 0.8},
+            "left_hip": {"x": round(cx - w * 0.20, 1), "y": round(y1 + h * 0.60, 1), "conf": 0.8},
+            "right_hip": {"x": round(cx + w * 0.20, 1), "y": round(y1 + h * 0.60, 1), "conf": 0.8},
+            "left_knee": {"x": round(cx - w * 0.18, 1), "y": round(y1 + h * 0.80, 1), "conf": 0.7},
+            "right_knee": {"x": round(cx + w * 0.18, 1), "y": round(y1 + h * 0.80, 1), "conf": 0.7},
+            "left_ankle": {"x": round(cx - w * 0.15, 1), "y": round(y2, 1), "conf": 0.7},
+            "right_ankle": {"x": round(cx + w * 0.15, 1), "y": round(y2, 1), "conf": 0.7},
+        }
+
+    def _analyze_posture(
+        self, keypoints: Dict[str, Any], x1: float, y1: float, x2: float, y2: float
+    ) -> Tuple[List[float], List[float], float, float]:
+        """Compute torso angle (deg) and head tilt (deg) from keypoints."""
+        ls = keypoints.get("left_shoulder", {"x": x1 + (x2-x1)*0.25, "y": y1 + (y2-y1)*0.25})
+        rs = keypoints.get("right_shoulder", {"x": x2 - (x2-x1)*0.25, "y": y1 + (y2-y1)*0.25})
+        lh = keypoints.get("left_hip", {"x": x1 + (x2-x1)*0.20, "y": y1 + (y2-y1)*0.60})
+        rh = keypoints.get("right_hip", {"x": x2 - (x2-x1)*0.20, "y": y1 + (y2-y1)*0.60})
+        nose = keypoints.get("nose", {"x": (x1+x2)/2.0, "y": y1 + (y2-y1)*0.12})
+
+        shoulder_center = [(ls["x"] + rs["x"]) / 2.0, (ls["y"] + rs["y"]) / 2.0]
+        hip_center = [(lh["x"] + rh["x"]) / 2.0, (lh["y"] + rh["y"]) / 2.0]
+
+        # Vector from hips to shoulders
+        dx = shoulder_center[0] - hip_center[0]
+        dy = shoulder_center[1] - hip_center[1]
+
+        # Angle relative to vertical (upwards is dy = -1, dx = 0)
+        # Vertical = 0°, Horizontal = 90°
+        angle_rad = math.atan2(abs(dx), abs(dy))
+        torso_angle_deg = math.degrees(angle_rad)
+
+        # Head tilt angle (vector from shoulder_center to nose relative to vertical)
+        h_dx = nose["x"] - shoulder_center[0]
+        h_dy = nose["y"] - shoulder_center[1]
+        head_tilt_deg = math.degrees(math.atan2(abs(h_dx), abs(h_dy)))
+
+        return shoulder_center, hip_center, torso_angle_deg, head_tilt_deg
+
+_pose_estimator_instance: Optional[PoseEstimator] = None
+
+def get_pose_estimator() -> PoseEstimator:
+    global _pose_estimator_instance
+    if _pose_estimator_instance is None:
+        _pose_estimator_instance = PoseEstimator()
+    return _pose_estimator_instance

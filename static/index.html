@@ -1,0 +1,1363 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ICSI Safety Dashboard — AI-Powered PPE Monitoring</title>
+    <meta name="description" content="Industrial Cognitive Safety Intelligence — Real-time AI monitoring, CCTV, deep learning, RAG safety knowledge base.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Orbitron:wght@700;900&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+
+    <!-- LOADING SCREEN -->
+    <div id="initial-loader" class="initial-loader">
+        <div class="loader-inner">
+            <div class="loader-logo">
+                <svg viewBox="0 0 24 24" width="28" height="28" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                </svg>
+            </div>
+            <h2 class="loader-title">ICSI PLATFORM</h2>
+            <p class="loader-sub" id="loader-sub">Loading AI inference engine...</p>
+            <div class="loader-bar-wrap">
+                <div class="loader-bar-fill" id="loader-bar"></div>
+            </div>
+            <div class="loader-steps" id="loader-steps"></div>
+        </div>
+    </div>
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-brand">
+            <div class="brand-icon">
+                <svg viewBox="0 0 24 24" width="20" height="20" stroke="#fff" stroke-width="2.5" fill="none">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+            </div>
+            <div class="brand-texts">
+                <span class="brand-name">ICSI</span>
+                <span class="brand-tagline">Safety Intelligence</span>
+            </div>
+        </div>
+
+        <nav class="sidebar-nav">
+            <a class="nav-item active" data-page="dashboard" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>                Dashboard
+            </a>
+            <a class="nav-item" data-page="live-detection" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg> Live Detection
+                <span class="nav-badge live-badge">LIVE</span>
+            </a>
+            <a class="nav-item" data-page="cctv" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg> CCTV Monitor
+            </a>
+            <a class="nav-item" data-page="video-upload" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Video Upload & Analysis
+            </a>
+            
+            
+            
+            <a class="nav-item" data-page="sentinel" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                AI Sentinel Guardian
+            </a>
+
+            <a class="nav-item" data-page="violations" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>                Violations
+                <span class="nav-badge danger-badge" id="nav-violations-count">0</span>
+            </a>
+            <a class="nav-item" data-page="workers" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>                Workers & Officers
+            </a>
+
+            <div class="nav-section-label">AI INTELLIGENCE</div>
+
+            <a class="nav-item" data-page="analytics" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Accident Analytics
+            </a>
+            
+            
+            <a class="nav-item" data-page="riskmap" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg> Real-time Risk Map
+            </a>
+            <a class="nav-item" data-page="drone" href="#">
+                <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="3"/><path d="M5 7H3a2 2 0 0 0-2 2v0a2 2 0 0 0 2 2h2"/><path d="M19 7h2a2 2 0 0 1 2 2v0a2 2 0 0 1-2 2h-2"/><path d="M7 5V3a2 2 0 0 1 2-2h0a2 2 0 0 1 2 2v2"/><path d="M17 5V3a2 2 0 0 0-2-2h0a2 2 0 0 0-2 2v2"/><path d="M7 19v2a2 2 0 0 0 2 2h0a2 2 0 0 0 2-2v-2"/><path d="M17 19v2a2 2 0 0 1-2 2h0a2 2 0 0 1-2-2v-2"/></svg>                Drone Monitor
+            </a>
+        </nav>
+
+        <div class="sidebar-footer">
+            <div class="zero-accidents-counter">
+                <div class="za-icon">🏆</div>
+                <div class="za-info">
+                    <div class="za-days" id="za-days">0</div>
+                    <div class="za-label">Days Accident-Free</div>
+                </div>
+            </div>
+            <div class="ai-engine-status">
+                <div class="ai-pulse"></div>
+                <div>
+                    <div class="ai-status-label">AI Engine</div>
+                    <div class="ai-status-val" id="ai-model-status">Loading...</div>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <div class="main-container">
+
+        <!-- TOP BAR -->
+        <header class="topbar">
+            <div class="topbar-left">
+                <button class="sidebar-toggle" id="sidebar-toggle">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+                <div class="topbar-title-group">
+                    <h1 class="topbar-title" id="page-title">Safety Dashboard</h1>
+                    <p class="topbar-sub">AI-Powered PPE Monitoring System</p>
+                </div>
+            </div>
+            <div class="topbar-right">
+                <div class="topbar-clock" id="topbar-clock"></div>
+                <div class="system-online-badge">
+                    <div class="online-dot"></div>
+                    <span>SYSTEM ONLINE</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- PAGE CONTENT WRAPPER -->
+        <div class="page-wrapper">
+
+            <!-- ==================== DASHBOARD PAGE ==================== -->
+            <div class="page active" id="page-dashboard">
+
+                <!-- Stats Row -->
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">Active Workers</span>
+                            <span class="stat-value" id="stat-active-workers">0</span>
+                        </div>
+                        <div class="stat-icon workers-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">Violations Today</span>
+                            <span class="stat-value danger-text" id="stat-violations-today">0</span>
+                        </div>
+                        <div class="stat-icon violations-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">PPE Compliance</span>
+                            <span class="stat-value success-text" id="stat-compliance">100%</span>
+                        </div>
+                        <div class="stat-icon compliance-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><polyline points="20 6 9 17 4 12"/></svg>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">Cameras Online</span>
+                            <span class="stat-value" id="stat-cameras-online">0</span>
+                        </div>
+                        <div class="stat-icon cameras-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">AI Risk Score</span>
+                            <span class="stat-value warning-text" id="stat-risk-score">—</span>
+                        </div>
+                        <div class="stat-icon risk-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                        </div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-info">
+                            <span class="stat-label">Model Accuracy</span>
+                            <span class="stat-value" id="stat-model-acc">—</span>
+                        </div>
+                        <div class="stat-icon model-icon">
+                            <svg viewBox="0 0 24 24" width="28" height="28" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="12" cy="12" r="2"/><circle cx="4" cy="6" r="2"/><circle cx="20" cy="6" r="2"/><path d="M6 6l4 4.5M18 6l-4 4.5"/></svg>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dashboard Middle Row: Recent Violations + Hazard Intelligence -->
+                <div class="dashboard-mid-grid">
+
+                    <!-- Emergency Alerts -->
+                    <div class="dash-card violations-card" style="border-color: #f43f5e; box-shadow: 0 0 10px rgba(244, 63, 94, 0.2);">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title" style="color: #f43f5e; font-weight: 800;">
+                                🚨 EMERGENCY ALERTS
+                            </div>
+                        </div>
+                        <div id="dash-emergency-alerts" class="violations-list-mini">
+                            <div class="empty-mini">No active emergencies.</div>
+                        </div>
+                    </div>
+
+                    <!-- Recent Violations -->
+                    <div class="dash-card violations-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--danger)" stroke-width="2" fill="none"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg> Recent Violations
+                            </div>
+                            <a class="view-all-link" data-page="violations" href="#">View All</a>
+                        </div>
+                        <div id="dash-recent-violations" class="violations-list-mini">
+                            <div class="empty-mini">No violations detected yet.</div>
+                        </div>
+                    </div>
+
+                    <!-- AI Safety Insights (RAG LLM) -->
+                    <div class="dash-card insights-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--cyan)" stroke-width="2" fill="none"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg> AI Safety Insights
+                            </div>
+                            <span class="badge-rag">RAG LLM</span>
+                        </div>
+                        <div id="dash-ai-insights" class="ai-insights-panel">
+                            <div class="empty-mini">Analyzing safety data...</div>
+                        </div>
+                    </div>
+
+                    <!-- Deep Learning Status -->
+                    <div class="dash-card dl-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--violet)" stroke-width="2" fill="none"><circle cx="12" cy="12" r="2"/><circle cx="4" cy="6" r="2"/><circle cx="20" cy="6" r="2"/><path d="M6 6l4 4.5M18 6l-4 4.5"/></svg>                                Deep Learning Engine
+                            </div>
+                            <span class="badge-dl">TRAINING</span>
+                        </div>
+                        <div class="dl-status-panel">
+                            <div class="dl-metric">
+                                <span class="dl-metric-label">Model Iterations</span>
+                                <span class="dl-metric-val" id="dl-iterations">0</span>
+                            </div>
+                            <div class="dl-metric">
+                                <span class="dl-metric-label">Workers Analyzed</span>
+                                <span class="dl-metric-val" id="dl-workers-analyzed">0</span>
+                            </div>
+                            <div class="dl-metric">
+                                <span class="dl-metric-label">Patterns Learned</span>
+                                <span class="dl-metric-val" id="dl-patterns">0</span>
+                            </div>
+                            <div class="dl-metric">
+                                <span class="dl-metric-label">Train Loss</span>
+                                <span class="dl-metric-val" id="dl-loss">—</span>
+                            </div>
+                            <div class="dl-progress-wrap">
+                                <span class="dl-progress-label">Training Progress</span>
+                                <div class="dl-progress-bar">
+                                    <div class="dl-progress-fill" id="dl-progress-fill"></div>
+                                </div>
+                                <span class="dl-progress-pct" id="dl-progress-pct">0%</span>
+                            </div>
+                            <div class="dl-log" id="dl-log">
+                                <div class="dl-log-line">[Engine] Initializing STGCN architecture...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dashboard Bottom Row: Camera Zones + Industrial Hazards -->
+                <div class="dashboard-bot-grid">
+
+                    <!-- Camera Zones -->
+                    <div class="dash-card cam-zones-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--cyan)" stroke-width="2" fill="none"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg> Camera Zones
+                            </div>
+                            <a class="view-all-link" data-page="cctv" href="#">View All</a>
+                        </div>
+                        <div id="dash-camera-zones" class="camera-zones-list">
+                            <div class="empty-mini">No cameras configured.</div>
+                        </div>
+                    </div>
+
+                    <!-- Industrial Hazard Database -->
+                    <div class="dash-card hazard-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--warning)" stroke-width="2" fill="none"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/></svg>                                Industrial Hazard Intelligence
+                            </div>
+                            <span class="badge-hazard">AI MONITORED</span>
+                        </div>
+                        <div class="hazard-grid" id="hazard-grid">
+                            <!-- Populated by JS -->
+                        </div>
+                    </div>
+
+                    <!-- Worker Movement Tracker -->
+                    <div class="dash-card movement-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--success)" stroke-width="2" fill="none"><path d="M21 3H3v7h18zM21 14H3v7h18z"/></svg> Worker Movement Tracker
+                            </div>
+                            <span class="badge-track">SPATIAL AI</span>
+                        </div>
+                        <canvas id="heatmap-canvas" width="380" height="180" class="heatmap-canvas"></canvas>
+                        <div class="heatmap-legend">
+                            <span class="legend-item safe">Safe Zone</span>
+                            <span class="legend-item warn">Caution</span>
+                            <span class="legend-item danger">Danger Zone</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== LIVE DETECTION PAGE ==================== -->
+            <div class="page" id="page-live-detection">
+                <div class="live-detection-layout">
+                    <div class="live-main">
+                        <div class="live-header-row">
+                            <div>
+                                <h2 class="section-title">Live Detection</h2>
+                                <p class="section-sub">PPE Detection</p>
+                            </div>
+                            <div class="live-controls-row">
+                                <button id="btn-start-camera" class="btn btn-primary">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+                  Start Camera
+                </button>
+                                <button id="btn-stop-camera" class="btn btn-secondary" style="display:none">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+                  Stop
+                </button>
+                                <button id="btn-capture-snapshot" class="btn btn-outline" style="display:none">
+                  <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="13" r="3"/><path d="M9 3h6l1.5 3H7.5L9 3z"/></svg>
+                  Capture
+                </button>
+                            </div>
+                        </div>
+                        <div class="live-viewport" id="live-viewport">
+                            <video id="camera-video" autoplay muted playsinline></video>
+                            <img id="camera-img" style="display:none; width: 100%; height: 100%; object-fit: cover;" crossorigin="anonymous">
+                            <canvas id="heatmap-canvas" class="camera-canvas-overlay" style="z-index: 1; opacity: 0; transition: opacity 0.5s;"></canvas>
+                            <canvas id="danger-zone-canvas" class="camera-canvas-overlay" style="z-index: 2; pointer-events: auto;"></canvas>
+                            <canvas id="camera-canvas" class="camera-canvas-overlay" style="z-index: 3;"></canvas>
+
+                            <!-- Video Overlay Badges (matching user screenshot) -->
+                            <div class="cam-overlay-live-badge" id="cam-live-badge"><span class="live-dot"></span> LIVE</div>
+                            <div class="cam-overlay-live-badge hidden" id="cam-audio-badge" style="top: 40px; background: rgba(239, 68, 68, 0.8);">🎙️ AUDIO ACTIVE</div>
+                            <div class="cam-overlay-top-right">
+                                <button class="cam-icon-btn" title="Toggle Audio">🔊</button>
+                                <button class="cam-icon-btn" title="Fullscreen" onclick="document.getElementById('live-viewport').requestFullscreen()">⛶</button>
+                            </div>
+                            <div class="cam-overlay-alert-banner hidden" id="cam-alert-banner">
+                                <span class="stop-badge">🛑 Stop</span> <span id="cam-alert-text">Hardhat, Mask, Safety Vest</span>
+                            </div>
+                            
+                            <!-- Groq 30s Detection Advisor -->
+                            <div class="groq-advisor-banner hidden" id="groq-advisor-banner">
+                                <span class="groq-advisor-icon">🧠</span>
+                                <div class="groq-advisor-content">
+                                    <span class="groq-advisor-title">AI Safety Advisor</span>
+                                    <span id="groq-advisor-text">Monitoring detection patterns...</span>
+                                </div>
+                            </div>
+
+                            <div class="cam-timestamp" id="cam-ts"></div>
+
+                            <div class="cam-placeholder" id="cam-placeholder">
+                                <svg viewBox="0 0 24 24" width="48" height="48" stroke="#3a3f4b" stroke-width="1.5" fill="none"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                                <p>Start Camera</p>
+                            </div>
+                            <div class="cam-scan-line" id="cam-scan" style="display:none"></div>
+                        </div>
+
+                        <!-- Groq Violation Alert Panel (compact card below video) -->
+                        <div class="groq-alert-panel" id="groq-alert-panel">
+                            <div class="groq-alert-header">
+                                <div style="display: flex; align-items: center; gap: 8px;">
+                                    <span class="groq-alert-title">🚨 VIOLATION ALERT</span>
+                                    <span class="groq-risk-badge" id="groq-risk-badge">HIGH</span>
+                                </div>
+                                <button class="groq-alert-close" onclick="document.getElementById('groq-alert-panel').classList.remove('visible')" title="Dismiss Alert">×</button>
+                            </div>
+                            <div class="groq-alert-body">
+                                <div class="groq-alert-field">
+                                    <span class="groq-alert-field-label">⚡ Immediate Action</span>
+                                    <span class="groq-alert-field-value" id="groq-action-text">Analyzing...</span>
+                                </div>
+                                <div class="groq-alert-field">
+                                    <span class="groq-alert-field-label">📋 OSHA Reference</span>
+                                    <span class="groq-alert-field-value osha" id="groq-osha-text">—</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="live-stats-row">
+                            <div class="ls-stat"><span class="ls-label">Persons</span><span class="ls-val" id="ls-persons">0</span></div>
+                            <div class="ls-stat"><span class="ls-label">Violations</span><span class="ls-val red" id="ls-violations">0</span></div>
+                            <div class="ls-stat"><span class="ls-label">Compliant</span><span class="ls-val green" id="ls-compliant">0</span></div>
+                            <div class="ls-stat"><span class="ls-label">Frames</span><span class="ls-val" id="ls-frames">0</span></div>
+                            <div class="ls-stat"><span class="ls-label">Confidence</span><span class="ls-val" id="ls-conf">—</span></div>
+                        </div>
+                    </div>
+                    <aside class="live-sidebar">
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Detection Rules</h3>
+                            <p class="side-panel-sub" id="rules-summary-txt">Required PPE: Hardhat, Mask, Safety Vest</p>
+                            <div class="ppe-rules">
+                                <label class="ppe-rule"><input type="checkbox" id="rule-hardhat" checked class="ppe-cb"><div class="ppe-dot yellow"></div>Hard Hat</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-vest" checked class="ppe-cb"><div class="ppe-dot orange"></div>Safety Vest</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-mask" checked class="ppe-cb"><div class="ppe-dot blue"></div>Face Mask</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-glasses" class="ppe-cb"><div class="ppe-dot green"></div>Safety Glasses</label>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Live Status</h3>
+                            <div id="live-status-box" class="live-status-box compliant">
+                                <div class="live-status-dot"></div>
+                                <div>
+                                    <div class="live-status-txt" id="live-status-txt">Compliant</div>
+                                    <div class="live-status-sub" id="live-status-sub">All PPE requirements met</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Camera Source</h3>
+                            <div class="settings-applied-list" style="padding-bottom: 8px;">
+                                <div style="display: flex; background: rgba(0,0,0,0.3); border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin-bottom: 8px;">
+                                    <button id="btn-src-ipcam" onclick="setLiveSource('ipcam')" style="flex:1; padding:6px; background:transparent; color:#fff; font-size:0.75rem; border:none; cursor:pointer;">IP Camera</button>
+                                    <button id="btn-src-webcam" onclick="setLiveSource('webcam')" style="flex:1; padding:6px; background:var(--cyan); color:#000; font-weight:bold; font-size:0.75rem; border:none; cursor:pointer;">Webcam</button>
+                                </div>
+                                <div id="live-cam-url-group" style="display:none; flex-direction:column; gap:4px;">
+                                    <input type="text" id="live-cam-url" class="form-control" placeholder="e.g. http://192.168.1.100:8080/video" value="" style="width:100%; font-size:0.7rem; padding: 4px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); color: #fff;">
+                                </div>
+                                <div id="webcam-device-group" style="display:flex; flex-direction:column; gap:4px;">
+                                    <div style="display:flex; gap:4px; align-items:center;">
+                                        <select id="webcam-device-select" class="form-control" style="flex:1; font-size: 0.7rem; padding: 4px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); color: #fff;" onchange="if(cameraActive) { stopCamera(); setTimeout(startCamera, 100); }">
+                                            <option value="">Default Camera</option>
+                                        </select>
+                                        <button onclick="requestCameraAccessAndPopulate()" style="background:transparent; border:1px solid var(--border); color:#fff; border-radius:4px; padding:2px 6px; cursor:pointer;" title="Refresh Device List">🔄</button>
+                                    </div>
+                                    <span style="font-size: 0.65rem; color: #a78bfa; line-height: 1.2;">▲ Click Start Camera to begin detection. Select specific camera from list if needed.</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="border: 1px solid #8b5cf6;">
+                            <h3 class="side-panel-title" style="color: #a78bfa;">🤖 Groq Safety AI</h3>
+                            <div class="settings-applied-list">
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 8px;">
+                                    <span class="setting-label">🧠 30s Pattern Advisor</span>
+                                    <label class="toggle-switch" style="position: relative; display: inline-block; width: 34px; height: 20px;">
+                                        <input type="checkbox" id="toggle-advisor" onchange="toggleDetectionAdvisor(this.checked)" style="opacity: 0; width: 0; height: 0;">
+                                        <span class="slider round" style="position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #333; transition: .4s; border-radius: 34px;"></span>
+                                    </label>
+                                </div>
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 8px;">
+                                    <span class="setting-label">🚨 Violation Alert AI</span>
+                                    <span class="setting-val" style="color: #10b981; font-size: 0.7rem;">AUTO-ON</span>
+                                </div>
+                                <button id="btn-ai-briefing" onclick="requestAIBriefing()" style="width:100%; padding: 8px; background: linear-gradient(135deg, #7c3aed, #4f46e5); color: #fff; font-weight: 700; font-size: 0.78rem; border: none; border-radius: 6px; cursor: pointer; margin-top: 4px; transition: opacity 0.2s;" onmouseover="this.style.opacity='0.85'" onmouseout="this.style.opacity='1'">
+                                    📊 Get AI Shift Briefing
+                                </button>
+                                <div id="ai-briefing-text" style="display:none; margin-top: 10px; font-size: 0.73rem; color: #c4b5fd; line-height: 1.5; max-height: 150px; overflow-y: auto; padding: 8px; background: rgba(124,58,237,0.1); border: 1px solid rgba(124,58,237,0.3); border-radius: 6px;"></div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="border: 1px solid rgba(0,212,255,0.4); background: rgba(0, 212, 255, 0.05);">
+                            <h3 class="side-panel-title" style="color: #00d4ff; display: flex; align-items: center; gap: 6px;">
+                                📡 Digital Twin Radar
+                            </h3>
+                            <p class="side-panel-sub" style="margin-bottom: 10px;">Live 2D spatial tracking.</p>
+                            <div style="position: relative; width: 100%; aspect-ratio: 1/1; background: #050608; border-radius: 50%; overflow: hidden; border: 2px solid rgba(0,212,255,0.3); box-shadow: 0 0 20px rgba(0,212,255,0.2) inset;">
+                                <!-- Grid Lines -->
+                                <div style="position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: rgba(0,212,255,0.2);"></div>
+                                <div style="position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: rgba(0,212,255,0.2);"></div>
+                                <!-- Concentric Circles -->
+                                <div style="position: absolute; top: 15%; left: 15%; right: 15%; bottom: 15%; border: 1px solid rgba(0,212,255,0.15); border-radius: 50%;"></div>
+                                <div style="position: absolute; top: 30%; left: 30%; right: 30%; bottom: 30%; border: 1px solid rgba(0,212,255,0.15); border-radius: 50%;"></div>
+                                <!-- Sweeper -->
+                                <div style="position: absolute; top: 50%; left: 50%; width: 50%; height: 2px; background: linear-gradient(90deg, transparent, rgba(0,212,255,0.8)); transform-origin: left center; animation: radar-spin 3s linear infinite;"></div>
+                                <div style="position: absolute; top: 50%; left: 50%; width: 50%; height: 50%; background: conic-gradient(from 90deg, transparent 0deg, rgba(0,212,255,0.2) 90deg, transparent 90deg); transform-origin: top left; animation: radar-spin 3s linear infinite;"></div>
+                                <!-- Radar Canvas -->
+                                <canvas id="radar-canvas" width="200" height="200" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none;"></canvas>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Settings Applied</h3>
+                            <div class="settings-applied-list">
+                                <div class="setting-item"><span class="setting-label">Sensitivity</span><span class="setting-val" id="sensitivity-val">75%</span></div>
+                                <div class="setting-item" style="display:none"><input type="range" min="40" max="90" value="75" id="sensitivity"></div>
+                                <div class="setting-item"><span class="setting-label">Mode</span><span class="setting-val">High - catch all violations</span></div>
+                                <div class="setting-item"><span class="setting-label">Save screenshots</span><span class="setting-val">On</span></div>
+                                <div class="setting-item"><span class="setting-label">Resolution</span><span class="setting-val">1080p</span></div>
+                                <div class="setting-item"><span class="setting-label">Critical sound</span><span class="setting-val">On</span></div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="border: 1px solid #f59e0b;">
+                            <h3 class="side-panel-title" style="color: #f59e0b;">🛡️ Advanced Tools</h3>
+                            <div class="settings-applied-list">
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 8px;">
+                                    <span class="setting-label">🗺️ Violation Heat Map</span>
+                                    <label class="toggle-switch" style="position: relative; display: inline-block; width: 34px; height: 20px;">
+                                        <input type="checkbox" id="toggle-heatmap" onchange="toggleHeatmap(this.checked)" style="opacity: 0; width: 0; height: 0;">
+                                        <span class="slider round" style="position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #333; transition: .4s; border-radius: 34px;"></span>
+                                    </label>
+                                </div>
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 8px;">
+                                    <span class="setting-label">🎙️ Audio Monitoring</span>
+                                    <label class="toggle-switch" style="position: relative; display: inline-block; width: 34px; height: 20px;">
+                                        <input type="checkbox" id="toggle-audio" onchange="toggleAudioMonitoring(this.checked)" style="opacity: 0; width: 0; height: 0;">
+                                        <span class="slider round" style="position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #333; transition: .4s; border-radius: 34px;"></span>
+                                    </label>
+                                </div>
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); margin-bottom: 8px;">
+                                    <span class="setting-label">🔊 Audible Alerts</span>
+                                    <label class="toggle-switch" style="position: relative; display: inline-block; width: 34px; height: 20px;">
+                                        <input type="checkbox" id="toggle-audible" checked onchange="toggleAudibleAlerts(this.checked)" style="opacity: 0; width: 0; height: 0;">
+                                        <span class="slider round" style="position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #333; transition: .4s; border-radius: 34px;"></span>
+                                    </label>
+                                </div>
+                                <button id="btn-draw-zone" onclick="toggleDrawZoneMode()" style="width:100%; padding: 8px; background: rgba(245, 158, 11, 0.2); color: #f59e0b; border: 1px solid #f59e0b; font-weight: 700; font-size: 0.75rem; border-radius: 6px; cursor: pointer; transition: 0.2s;">
+                                    🚧 Draw Danger Zone
+                                </button>
+                                <div id="draw-zone-help" style="display:none; font-size: 0.65rem; color: #fbbf24; margin-top: 6px; line-height: 1.3;">Click 4 points on the camera feed to draw a restricted zone. Right-click to cancel.</div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="border: 1px solid rgba(0,243,255,0.4); background: rgba(0, 243, 255, 0.04);">
+                            <h3 class="side-panel-title" style="color: #00f3ff; display: flex; align-items: center; gap: 6px;">
+                                ⚡ Detection Engine
+                            </h3>
+                            <div class="settings-applied-list">
+                                <div style="display: flex; background: rgba(0,0,0,0.3); border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin-bottom: 8px;">
+                                    <button class="det-mode-btn" data-mode="auto" onclick="setDetectionMode('auto')" style="flex:1; padding:6px; background:var(--cyan); color:#000; font-weight:bold; font-size:0.72rem; border:none; cursor:pointer;">Auto</button>
+                                    <button class="det-mode-btn" data-mode="yolo" onclick="setDetectionMode('yolo')" style="flex:1; padding:6px; background:transparent; color:#fff; font-size:0.72rem; border:none; cursor:pointer;">YOLO v8</button>
+                                    <button class="det-mode-btn" data-mode="coco" onclick="setDetectionMode('coco')" style="flex:1; padding:6px; background:transparent; color:#fff; font-size:0.72rem; border:none; cursor:pointer;">COCO-SSD</button>
+                                </div>
+                                <div class="setting-item"><span class="setting-label">Engine Status</span><span class="setting-val" id="yolo-engine-status" style="color: #10b981; font-size: 0.7rem;">Probing...</span></div>
+                                <div class="setting-item"><span class="setting-label">Tracker</span><span class="setting-val" id="tracker-stats" style="font-size: 0.7rem;">—</span></div>
+                                <div class="setting-item"><span class="setting-label">CLAHE</span><span class="setting-val" style="color: #34d399; font-size: 0.7rem;">Active (clip=2.0)</span></div>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Detected Labels</h3>
+                            <div id="detected-labels" class="detected-labels-pills-box">
+                                <span class="pill-badge pill-grey">Person</span>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ==================== VIDEO UPLOAD PAGE ==================== -->
+            <div class="page" id="page-video-upload">
+                <div class="live-detection-layout">
+                    <div class="live-main">
+                        <div class="live-header-row">
+                            <div>
+                                <h2 class="section-title">Video Upload & Analysis</h2>
+                                <p class="section-sub">Analyze pre-recorded footage for PPE and behavior violations</p>
+                            </div>
+                            <div class="live-controls-row">
+                                <label for="video-upload-input" class="btn btn-primary" style="cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+                                    <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                    Select Video
+                                </label>
+                                <input type="file" id="video-upload-input" accept="video/mp4,video/webm,video/ogg" style="display: none;">
+                            </div>
+                        </div>
+                        <div class="live-viewport" id="video-upload-viewport" style="position: relative;">
+                            <video id="uploaded-video" playsinline controls style="width: 100%; height: auto; max-height: 60vh; background: #000; border-radius: 8px; display: none;"></video>
+                            <canvas id="uploaded-video-canvas" class="camera-canvas-overlay" style="z-index: 3; pointer-events: none;"></canvas>
+                            <div class="cam-placeholder" id="video-placeholder">
+                                <svg viewBox="0 0 24 24" width="48" height="48" stroke="#3a3f4b" stroke-width="1.5" fill="none"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="2" y1="7" x2="7" y2="7"/><line x1="2" y1="17" x2="7" y2="17"/><line x1="17" y1="17" x2="22" y2="17"/><line x1="17" y1="7" x2="22" y2="7"/></svg>
+                                <p>No video selected. Upload a video to start analysis.</p>
+                            </div>
+                        </div>
+
+                        <!-- ADVANCED TIMELINE INCIDENT SCRUBBER -->
+                        <div id="video-timeline-container" style="display: none; margin-top: 15px; background: #1e2330; border-radius: 6px; padding: 10px 15px; border: 1px solid rgba(255,255,255,0.05);">
+                            <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: #94a3b8; margin-bottom: 8px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">
+                                <span><span style="display:inline-block; width:8px; height:8px; background:#f43f5e; border-radius:50%; margin-right:6px;"></span> Incident Heatmap Timeline</span>
+                                <span id="timeline-duration">0:00</span>
+                            </div>
+                            <div id="video-timeline-track" style="position: relative; height: 16px; background: #0f1219; border-radius: 4px; cursor: pointer; overflow: hidden; border: 1px solid #334155;" title="Click to seek to incident">
+                                <!-- Progress fill -->
+                                <div id="video-timeline-progress" style="position: absolute; top: 0; left: 0; bottom: 0; width: 0%; background: rgba(56, 189, 248, 0.2); pointer-events: none;"></div>
+                                <!-- Markers injected here via JS -->
+                            </div>
+                        </div>
+                        
+                        <div style="margin-top: 20px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                                <h3 class="chart-title" style="margin-bottom: 0;">Video Violation Record</h3>
+                                <div style="display: flex; gap: 10px;">
+                                    <button class="btn btn-secondary btn-sm" onclick="generateVideoAIReport()" style="font-size: 0.8rem; display: flex; align-items: center; gap: 6px; background: rgba(168, 85, 247, 0.1); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3);">
+                                        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                                        Deep AI Report
+                                    </button>
+                                    <button class="btn btn-primary btn-sm" onclick="exportVideoReportCSV()" style="font-size: 0.8rem; display: flex; align-items: center; gap: 6px;">
+                                        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                                        Export CSV Report
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="table-wrap" style="max-height: 300px; overflow-y: auto;">
+                                <table class="data-table" id="video-violations-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Time (Video)</th>
+                                            <th>Violations</th>
+                                            <th>Confidence</th>
+                                            <th>Details</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="video-violations-tbody">
+                                        <tr>
+                                            <td colspan="4" class="table-empty">No violations detected in this video yet.</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                    <aside class="live-sidebar">
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Detection Rules</h3>
+                            <p class="side-panel-sub">Required PPE: Hardhat, Mask, Safety Vest</p>
+                            <div class="ppe-rules">
+                                <label class="ppe-rule"><input type="checkbox" id="rule-hardhat-vid" checked class="ppe-cb"><div class="ppe-dot yellow"></div>Hard Hat</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-vest-vid" checked class="ppe-cb"><div class="ppe-dot orange"></div>Safety Vest</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-mask-vid" checked class="ppe-cb"><div class="ppe-dot blue"></div>Face Mask</label>
+                                <label class="ppe-rule"><input type="checkbox" id="rule-glasses-vid" class="ppe-cb"><div class="ppe-dot green"></div>Safety Glasses</label>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Analysis Status</h3>
+                            <div class="settings-applied-list">
+                                <div class="setting-item" style="justify-content: space-between; padding: 6px 0;">
+                                    <span class="setting-label">Real-time Analysis</span>
+                                    <label class="toggle-switch" style="position: relative; display: inline-block; width: 34px; height: 20px;">
+                                        <input type="checkbox" id="toggle-video-analysis" checked style="opacity: 0; width: 0; height: 0;">
+                                        <span class="slider round" style="position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #333; transition: .4s; border-radius: 34px;"></span>
+                                    </label>
+                                </div>
+                                <div class="setting-item"><span class="setting-label">Detected Persons</span><span class="setting-val" id="vid-stat-persons">0</span></div>
+                                <div class="setting-item"><span class="setting-label">Violations Found</span><span class="setting-val" id="vid-stat-violations" style="color: #ef4444;">0</span></div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="border: 1px solid rgba(0,243,255,0.4); background: rgba(0, 243, 255, 0.04);">
+                            <h3 class="side-panel-title" style="color: #00f3ff; display: flex; align-items: center; gap: 6px;">
+                                ⚡ Detection Engine
+                            </h3>
+                            <div class="settings-applied-list">
+                                <div style="display: flex; background: rgba(0,0,0,0.3); border-radius: 6px; overflow: hidden; border: 1px solid var(--border); margin-bottom: 8px;">
+                                    <button class="det-mode-btn" data-mode="auto" onclick="setDetectionMode('auto')" style="flex:1; padding:6px; background:var(--cyan); color:#000; font-weight:bold; font-size:0.72rem; border:none; cursor:pointer;">Auto</button>
+                                    <button class="det-mode-btn" data-mode="yolo" onclick="setDetectionMode('yolo')" style="flex:1; padding:6px; background:transparent; color:#fff; font-size:0.72rem; border:none; cursor:pointer;">YOLO v8</button>
+                                    <button class="det-mode-btn" data-mode="coco" onclick="setDetectionMode('coco')" style="flex:1; padding:6px; background:transparent; color:#fff; font-size:0.72rem; border:none; cursor:pointer;">COCO-SSD</button>
+                                </div>
+                                <div class="setting-item"><span class="setting-label">Engine</span><span class="setting-val" id="vid-engine-status" style="color: #10b981; font-size: 0.7rem;">Auto</span></div>
+                                <div class="setting-item"><span class="setting-label">CLAHE</span><span class="setting-val" style="color: #34d399; font-size: 0.7rem;">Active</span></div>
+                            </div>
+                        </div>
+
+                        <div class="side-panel" style="border: 1px solid #8b5cf6; background: rgba(139, 92, 246, 0.05);">
+                            <h3 class="side-panel-title" style="color: #a78bfa;">🧠 AI Investigator</h3>
+                            <p class="side-panel-sub" style="margin-bottom: 8px;">Determine root causes using RAG.</p>
+                            <div style="display: flex; flex-direction: column; gap: 6px;">
+                                <input type="text" id="investigate-id" placeholder="Event UUID" style="font-size: 0.75rem; padding: 6px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); color: #fff; border-radius: 4px;">
+                                <button id="btn-investigate" style="padding: 8px; background: linear-gradient(135deg, #7c3aed, #4f46e5); color: #fff; font-weight: 700; font-size: 0.78rem; border: none; border-radius: 6px; cursor: pointer; transition: opacity 0.2s;">Investigate</button>
+                            </div>
+                            <div id="investigate-result-container" style="display: none; margin-top: 10px; font-size: 0.73rem; line-height: 1.5;">
+                                <div style="color: #10b981; font-weight: bold; margin-bottom: 4px;">Verified Report:</div>
+                                <div id="investigate-result" style="color: #fff; background: rgba(16, 185, 129, 0.1); padding: 8px; border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 4px; max-height: 150px; overflow-y: auto;"></div>
+                                
+                                <div style="color: #ef4444; font-weight: bold; margin-top: 8px; margin-bottom: 4px;">Raw/Redacted Report:</div>
+                                <div id="investigate-raw-result" style="color: #fca5a5; background: rgba(239, 68, 68, 0.1); padding: 8px; border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 4px; max-height: 150px; overflow-y: auto;"></div>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ==================== CCTV PAGE ==================== -->
+            <div class="page" id="page-cctv">
+                <div class="cctv-header">
+                    <div>
+                        <h2 class="section-title">CCTV Monitor</h2>
+                        <p class="section-sub">Multi-zone industrial camera feeds</p>
+                    </div>
+                    <div class="cctv-header-actions">
+                        <button id="btn-add-cam" class="btn btn-primary">+ Add Camera Zone</button>
+                        <div class="cctv-view-toggle">
+                            <button class="view-btn active" id="view-grid" title="Grid">
+                <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              </button>
+                            <button class="view-btn" id="view-single" title="Single">
+                <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+              </button>
+                        </div>
+                    </div>
+                </div>
+                <!-- Add Camera Form -->
+                <div id="add-cam-form" class="add-cam-form hidden">
+                    <h3 class="form-title">Configure Camera Zone</h3>
+                    <div class="form-grid-2">
+                        <div class="form-group"><label>Zone Name</label><input type="text" id="cam-zone-name" class="form-control" placeholder="e.g. Welding Zone A"></div>
+                        <div class="form-group"><label>Camera Source</label>
+                            <select id="cam-source" class="form-control">
+                <option value="webcam">Webcam (Browser)</option>
+                <option value="rtsp">RTSP Stream URL</option>
+                <option value="ip">IP Camera URL</option>
+              </select>
+                        </div>
+                        <div class="form-group" id="cam-url-group" style="display:none"><label>Stream URL</label><input type="text" id="cam-url" class="form-control" placeholder="rtsp://192.168.1.x/stream or http://..."></div>
+                        <div class="form-group"><label>Zone Risk Level</label>
+                            <select id="cam-risk" class="form-control">
+                <option value="low">Low Risk</option>
+                <option value="medium" selected>Medium Risk</option>
+                <option value="high">High Risk</option>
+                <option value="critical">Critical</option>
+              </select>
+                        </div>
+                    </div>
+                    <div class="form-actions"><button id="btn-save-cam" class="btn btn-primary">Add Camera</button><button id="btn-cancel-cam" class="btn btn-secondary">Cancel</button></div>
+                </div>
+                <div id="cctv-grid" class="cctv-grid"></div>
+                <div class="cctv-empty" id="cctv-empty">
+                    <svg viewBox="0 0 24 24" width="52" height="52" stroke="#3a3f4b" stroke-width="1.5" fill="none"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                    <p>No camera zones configured.</p>
+                    <button class="btn btn-primary" id="btn-add-cam-2">+ Add First Camera</button>
+                </div>
+            </div>
+
+            <!-- ==================== AI SENTINEL GUARDIAN PAGE ==================== -->
+            <div class="page" id="page-sentinel">
+                <div class="sentinel-layout" style="display: grid; grid-template-columns: 2fr 1fr; gap: 20px; padding: 20px;">
+                    <!-- Left: Camera & Evidence -->
+                    <div class="sentinel-main">
+                        <div>
+                            <h2 class="section-title">AI Sentinel Guardian</h2>
+                            <p class="section-sub">Autonomous Worker Wellness &amp; Emergency Response Platform</p>
+                        </div>
+                        <div class="sentinel-viewport-wrap" style="position:relative; width:100%; height:400px; background:#000; border-radius:10px; overflow:hidden; border:1px solid var(--border);">
+                            <video id="sentinel-video" autoplay muted playsinline style="width:100%; height:100%; object-fit:cover;"></video>
+                            <canvas id="sentinel-canvas" style="position:absolute; top:0; left:0; width:100%; height:100%; z-index:10; pointer-events:none;"></canvas>
+                        </div>
+                        <div class="sentinel-controls" style="margin-top: 15px; display:flex; gap:10px; align-items:center;">
+                            <button id="btn-sentinel-start" class="btn btn-primary" onclick="startSentinel()">▶ Start Sentinel AI</button>
+                            <button id="btn-sentinel-stop" class="btn btn-secondary" onclick="stopSentinel()" style="display:none">⏹ Stop</button>
+                            <select id="sentinel-camera-select" class="form-control" style="font-size: 0.8rem; padding: 6px; background: rgba(0,0,0,0.3); border: 1px solid var(--border); color: #fff; max-width: 250px;" onchange="if(sentinelActive) { stopSentinel(); setTimeout(startSentinel, 200); }">
+                                <option value="">Default Camera</option>
+                            </select>
+                            <button onclick="populateSentinelCameras()" style="background:transparent; border:1px solid var(--border); color:#fff; border-radius:4px; padding:4px 8px; cursor:pointer;" title="Refresh Device List">🔄</button>
+                        </div>
+                        <div style="display:flex; gap:15px; margin-top:20px;">
+                            <div style="flex:1; background:rgba(0,0,0,0.3); border:1px solid var(--border); padding:15px; border-radius:10px;">
+                                <div style="font-size:0.75rem; color:#888;">System State</div>
+                                <div id="s-sys-state" style="font-size:1.5rem; font-weight:bold; color:var(--green);">Normal</div>
+                            </div>
+                            <div style="flex:1; background:rgba(0,0,0,0.3); border:1px solid var(--border); padding:15px; border-radius:10px;">
+                                <div style="font-size:0.75rem; color:#888;">Risk Score</div>
+                                <div id="s-risk-score" style="font-size:1.5rem; font-weight:bold;">0/100</div>
+                            </div>
+                            <div style="flex:1; background:rgba(0,0,0,0.3); border:1px solid var(--border); padding:15px; border-radius:10px;">
+                                <div style="font-size:0.75rem; color:#888;">Est. Time to Critical</div>
+                                <div id="s-est-critical" style="font-size:1.2rem; font-weight:bold; color:#ccc;">—</div>
+                            </div>
+                        </div>
+                        <!-- Explainable AI Panel -->
+                        <div class="xai-panel" style="margin-top:20px; background:rgba(0,0,0,0.3); border:1px solid var(--border); padding:20px; border-radius:10px;">
+                            <h3 style="font-size:0.9rem; margin-bottom:15px; color:#fff;">Explainable AI (XAI) Evidence</h3>
+                            <div id="xai-evidence-list" style="display:flex; flex-direction:column; gap:8px; font-size:0.85rem; color:#ccc;">
+                                <div style="display:flex; align-items:center; gap:8px;">
+                                    <span style="color:#888;">Waiting for visual input...</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Right: Logic & Memory -->
+                    <aside class="sentinel-sidebar" style="display:flex; flex-direction:column; gap:20px;">
+                        <div class="side-panel" style="background:rgba(0,0,0,0.4); border:1px solid var(--border); padding:15px; border-radius:10px; flex:1;">
+                            <h3 style="font-size:0.9rem; margin-bottom:10px; color:#c026d3;">Live AI Thinking Engine</h3>
+                            <div id="ai-thinking-terminal" style="font-family:monospace; font-size:0.8rem; color:#4ade80; background:#000; padding:10px; border-radius:5px; height:180px; overflow-y:auto; line-height:1.5;">
+                                &gt; System online.
+                            </div>
+                        </div>
+                        <div class="side-panel" style="background:rgba(0,0,0,0.4); border:1px solid var(--border); padding:15px; border-radius:10px; flex:1;">
+                            <h3 style="font-size:0.9rem; margin-bottom:10px;">Temporal Event Buffer</h3>
+                            <div id="temporal-buffer-log" style="font-family:monospace; font-size:0.75rem; color:#ccc; height:180px; overflow-y:auto; line-height:1.4; display:flex; flex-direction:column; gap:10px;">
+                                <div style="color:#888;">Buffer empty.</div>
+                            </div>
+                        </div>
+                        <div class="side-panel" style="background:rgba(0,0,0,0.4); border:1px solid var(--border); padding:15px; border-radius:10px;">
+                            <h3 style="font-size:0.9rem; margin-bottom:10px;">AI Incident Report</h3>
+                            <button class="btn btn-outline btn-sm full-btn" onclick="generateIncidentReport()" style="width:100%;">Generate Last Incident Report</button>
+                            <div id="incident-report-output" style="margin-top:10px; font-size:0.75rem; white-space:pre-wrap; background:#000; padding:10px; border-radius:5px; display:none; color:#ddd; font-family:monospace;"></div>
+                        </div>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ==================== RAG SAFETY KNOWLEDGE PAGE ==================== -->
+            <div class="page" id="page-rag">
+                <div class="rag-page-layout">
+                    <!-- RAG Query Interface -->
+                    <div class="rag-main">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                            <div>
+                                <h2 class="section-title">Safety Knowledge Base</h2>
+                                <p class="section-sub">OSHA / ISO regulatory database powered by RAG + LLM synthesis</p>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; background: rgba(139, 92, 246, 0.15); border: 1px solid rgba(139, 92, 246, 0.4); padding: 6px 12px; border-radius: 20px;">
+                                <div style="width: 8px; height: 8px; background: #a78bfa; border-radius: 50%; box-shadow: 0 0 8px #a78bfa; animation: pulse 2s infinite;"></div>
+                                <span style="color: #a78bfa; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.5px;">GROQ AI SYNTHESIS ACTIVE</span>
+                            </div>
+                        </div>
+                        <div class="rag-search-box">
+                            <input type="text" id="rag-input" class="rag-input" placeholder="Ask about safety measures, procedures, regulations... e.g. 'What PPE should a welder wear?'">
+                            <button id="btn-rag-search" class="btn btn-primary">
+                <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Search
+              </button>
+                        </div>
+                        <div class="rag-quick-tags">
+                            <span class="rag-tag" data-q="What PPE should workers wear near heavy machinery?">Machinery PPE</span>
+                            <span class="rag-tag" data-q="Safety measures for workers in chemical exposure zones">Chemical Safety</span>
+                            <span class="rag-tag" data-q="Emergency stop procedures for industrial robots">Emergency Stop</span>
+                            <span class="rag-tag" data-q="Minimum safety distances from running machinery ISO 13857">ISO Distances</span>
+                            <span class="rag-tag" data-q="OSHA requirements for hard hat helmet head protection">OSHA Helmet</span>
+                            <span class="rag-tag" data-q="Industrial fire safety procedures and evacuation">Fire Safety</span>
+                        </div>
+                        <div id="rag-results" class="rag-results-area">
+                            <div class="rag-intro">
+                                <p>The RAG (Retrieval-Augmented Generation) system retrieves safety regulations and synthesizes actionable guidance. Query anything about industrial safety standards.</p>
+                                <div class="rag-knowledge-pills">
+                                    <span class="k-pill">📋 OSHA 1910 Standards</span>
+                                    <span class="k-pill">🏭 ISO 13857 Machinery Safety</span>
+                                    <span class="k-pill">🦺 PPE Requirements</span>
+                                    <span class="k-pill">⚡ Electrical Safety</span>
+                                    <span class="k-pill">☣️ Hazard Communication</span>
+                                    <span class="k-pill">🚨 Emergency Procedures</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Saved Safety Measures Sidebar -->
+                    <aside class="rag-sidebar">
+                        <h3 class="side-panel-title">Saved Safety Measures</h3>
+                        <p class="side-panel-sub">Regulations saved for worker training & deep learning model input</p>
+                        <div id="saved-measures" class="saved-measures-list">
+                            <!-- Populated by JS with preloaded measures -->
+                        </div>
+                        <button id="btn-clear-saved" class="btn btn-secondary btn-sm" style="margin-top:10px">Clear Saved</button>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ==================== DEEP LEARNING PAGE ==================== -->
+            <div class="page" id="page-deeplearning">
+                <div class="dl-page-layout">
+                    <div class="dl-main">
+                        <div>
+                            <h2 class="section-title">Deep Learning Engine</h2>
+                            <p class="section-sub">Spatio-Temporal Graph Convolutional Network (ST-GCN) training on worker movement and safety violation patterns</p>
+                        </div>
+
+                        <div class="dl-top-row">
+                            <div class="dl-info-card">
+                                <span class="dl-info-label">Model Architecture</span>
+                                <span class="dl-info-val">ST-GCN + COCO-SSD Fusion</span>
+                            </div>
+                            <div class="dl-info-card">
+                                <span class="dl-info-label">Training Dataset</span>
+                                <span class="dl-info-val" id="dl-dataset-size">0 frames</span>
+                            </div>
+                            <div class="dl-info-card">
+                                <span class="dl-info-label">Current Loss</span>
+                                <span class="dl-info-val" id="dl-loss-val">—</span>
+                            </div>
+                            <div class="dl-info-card">
+                                <span class="dl-info-label">Accuracy</span>
+                                <span class="dl-info-val success-text" id="dl-acc-val">—</span>
+                            </div>
+                        </div>
+
+                        <!-- Training Console -->
+                        <div class="training-console">
+                            <div class="console-header">
+                                <span>TRAINING CONSOLE</span>
+                                <div class="console-actions">
+                                    <button id="btn-start-training" class="btn btn-primary btn-sm">▶ Start Training</button>
+                                    <button id="btn-stop-training" class="btn btn-secondary btn-sm" style="display:none">⏹ Stop</button>
+                                    <button id="btn-clear-console" class="btn btn-secondary btn-sm">Clear</button>
+                                </div>
+                            </div>
+                            <div class="console-body" id="training-console"></div>
+                        </div>
+
+                        <!-- Learning Chart (canvas) -->
+                        <div class="chart-section">
+                            <h3 class="chart-title">Loss Curve</h3>
+                            <canvas id="loss-chart" width="700" height="180" class="loss-chart"></canvas>
+                        </div>
+
+                        <!-- Learned Patterns -->
+                        <div class="patterns-section">
+                            <h3 class="chart-title">Learned Risk Patterns</h3>
+                            <div id="learned-patterns" class="patterns-grid">
+                                <!-- Populated by JS -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <aside class="dl-sidebar">
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Training Data Sources</h3>
+                            <div class="dl-data-sources">
+                                <div class="data-source active">
+                                    <div class="ds-dot"></div><span>Live Camera Frames</span><span class="ds-count" id="ds-cam-count">0</span></div>
+                                <div class="data-source active">
+                                    <div class="ds-dot"></div><span>OSHA Safety Rules</span><span class="ds-count">127</span></div>
+                                <div class="data-source active">
+                                    <div class="ds-dot"></div><span>Violation History</span><span class="ds-count" id="ds-viol-count">0</span></div>
+                                <div class="data-source">
+                                    <div class="ds-dot off"></div><span>Industrial Hazard DB</span><span class="ds-count">48</span></div>
+                                <div class="data-source">
+                                    <div class="ds-dot off"></div><span>Movement Patterns</span><span class="ds-count" id="ds-move-count">0</span></div>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Hyperparameters</h3>
+                            <div class="hyperparam-list">
+                                <div class="hp-row"><span>Learning Rate</span><input type="number" value="0.001" step="0.0001" class="hp-input" id="hp-lr"></div>
+                                <div class="hp-row"><span>Epochs</span><input type="number" value="50" class="hp-input" id="hp-epochs"></div>
+                                <div class="hp-row"><span>Batch Size</span><input type="number" value="32" class="hp-input" id="hp-batch"></div>
+                                <div class="hp-row"><span>GNN Layers</span><input type="number" value="3" class="hp-input" id="hp-layers"></div>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Model Actions</h3>
+                            <div class="model-actions">
+                                <button class="btn btn-primary btn-sm full-btn" id="btn-export-model">Export Model Weights</button>
+                                <button class="btn btn-secondary btn-sm full-btn" id="btn-reset-model">Reset Model</button>
+                                <button class="btn btn-outline btn-sm full-btn" id="btn-load-pretrained">Load Pretrained</button>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+            </div>
+
+            <!-- ==================== VIOLATIONS PAGE ==================== -->
+            <div class="page" id="page-violations">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                    <div>
+                        <h2 class="section-title">Violation History</h2>
+                        <p class="section-sub" id="viol-count-label">0 records</p>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; background: rgba(35, 134, 54, 0.15); border: 1px solid rgba(35, 134, 54, 0.4); padding: 6px 12px; border-radius: 20px;">
+                        <div style="width: 8px; height: 8px; background: #2ea043; border-radius: 50%; box-shadow: 0 0 8px #2ea043; animation: pulse 2s infinite;"></div>
+                        <span style="color: #2ea043; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.5px;">SQLITE DB SYNC ACTIVE</span>
+                    </div>
+                </div>
+                <div class="filter-bar">
+                    <div class="filter-search-wrap">
+                        <svg viewBox="0 0 24 24" width="15" height="15" stroke="#8b949e" stroke-width="2" fill="none" class="search-icon-abs"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <input type="text" id="viol-search" class="filter-search" placeholder="Search violation...">
+                    </div>
+                    <div class="filter-date"><label>From</label><input type="date" id="viol-from" class="form-control date-input"></div>
+                    <div class="filter-date"><label>To</label><input type="date" id="viol-to" class="form-control date-input"></div>
+                    <button id="btn-apply-filter" class="btn btn-primary btn-sm">Filter</button>
+                    <button id="btn-export-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+                    <button id="btn-clear-viols" class="btn btn-danger btn-sm">Clear All</button>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table" id="violations-table">
+                        <thead>
+                            <tr>
+                                <th>S.No</th>
+                                <th>Date</th>
+                                <th>Time</th>
+                                <th>Camera Zone</th>
+                                <th>Subject</th>
+                                <th>Violations</th>
+                                <th>Details</th>
+                                <th>Confidence</th>
+                                <th>Image</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="violations-tbody">
+                            <tr>
+                                <td colspan="10" class="table-empty">No violations recorded. Start the Camera AI to begin monitoring.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- ==================== WORKERS PAGE ==================== -->
+            <div class="page" id="page-workers">
+                <div class="workers-header">
+                    <div>
+                        <h2 class="section-title">Workers & Officers</h2>
+                        <p class="section-sub">Personnel management, PPE assignments, compliance tracking</p>
+                    </div><button id="btn-add-worker" class="btn btn-primary">+ Add Personnel</button></div>
+                <div id="add-worker-form" class="add-form hidden">
+                    <h3 class="form-title">Register Personnel</h3>
+                    <div class="form-grid-3">
+                        <div class="form-group"><label>Full Name</label><input type="text" id="w-name" class="form-control" placeholder="e.g. Ravi Kumar"></div>
+                        <div class="form-group"><label>Role</label><select id="w-role" class="form-control"><option>Worker</option><option>Safety Officer</option><option>Supervisor</option><option>Engineer</option></select></div>
+                        <div class="form-group"><label>Zone / Department</label><input type="text" id="w-zone" class="form-control" placeholder="e.g. Zone A - Welding"></div>
+                        <div class="form-group"><label>Employee ID</label><input type="text" id="w-id" class="form-control" placeholder="EMP-001"></div>
+                        <div class="form-group"><label>Shift</label><select id="w-shift" class="form-control"><option>Day Shift</option><option>Night Shift</option><option>Rotating</option></select></div>
+                        <div class="form-group"><label>Required PPE</label>
+                            <div class="ppe-multicheck"><label class="ppe-check-lbl"><input type="checkbox" value="hard_hat" class="w-ppe"> Hard Hat</label><label class="ppe-check-lbl"><input type="checkbox" value="safety_vest" class="w-ppe"> Safety Vest</label><label class="ppe-check-lbl"><input type="checkbox" value="face_mask" class="w-ppe"> Face Mask</label>
+                                <label
+                                    class="ppe-check-lbl"><input type="checkbox" value="safety_glasses" class="w-ppe"> Safety Glasses</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-actions"><button id="btn-save-worker" class="btn btn-primary">Save</button><button id="btn-cancel-worker" class="btn btn-secondary">Cancel</button></div>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Name</th>
+                                <th>ID</th>
+                                <th>Role</th>
+                                <th>Zone</th>
+                                <th>Shift</th>
+                                <th>Required PPE</th>
+                                <th>Violations</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="workers-tbody">
+                            <tr>
+                                <td colspan="9" class="table-empty">No personnel registered.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+
+            <!-- ==================== ANALYTICS PAGE ==================== -->
+            <div class="page" id="page-analytics">
+                <div>
+                    <h2 class="section-title">Accident Analytics & Prediction</h2>
+                    <p class="section-sub">AI-powered historical analysis and future accident probability mapping</p>
+                </div>
+                <div class="analytics-top-row">
+                    <div class="analytics-stat-card"><span class="a-label">Near Misses (30d)</span><span class="a-val warning-text" id="a-nearmiss">3</span></div>
+                    <div class="analytics-stat-card"><span class="a-label">Predicted Risk Zones</span><span class="a-val danger-text" id="a-riskzones">2</span></div>
+                    <div class="analytics-stat-card"><span class="a-label">False Alarms</span><span class="a-val" id="a-falsealarm">0</span></div>
+                    <div class="analytics-stat-card"><span class="a-label">Avg. Response Time</span><span class="a-val" id="a-resp">—</span></div>
+                    <div class="analytics-stat-card"><span class="a-label">AI Prediction Accuracy</span><span class="a-val success-text" id="a-pred-acc">91.4%</span></div>
+                </div>
+                <div class="analytics-charts-grid">
+                    <div class="dash-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">Weekly Violations Trend</div><span class="badge-dl">HISTORICAL</span></div>
+                        <canvas id="chart-weekly" width="500" height="180" class="analytics-chart"></canvas>
+                    </div>
+                    <div class="dash-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">Accident Prediction (Next 7 Days)</div><span class="badge-hazard">AI FORECAST</span></div>
+                        <canvas id="chart-prediction" width="500" height="180" class="analytics-chart"></canvas>
+                    </div>
+                    <div class="dash-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">Violation Type Breakdown</div><span class="badge-rag">PPE ANALYSIS</span></div>
+                        <canvas id="chart-breakdown" width="500" height="180" class="analytics-chart"></canvas>
+                    </div>
+                    <div class="dash-card">
+                        <div class="dash-card-header">
+                            <div class="dash-card-title">Near Miss Log</div><a class="view-all-link" href="#">View All</a></div>
+                        <div id="nearmiss-list" class="nearmiss-list"></div>
+                        <div class="near-miss-form">
+                            <input type="text" id="nearmiss-input" class="form-control" placeholder="Report a near miss event...">
+                            <button id="btn-add-nearmiss" class="btn btn-primary btn-sm">Log</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="dash-card ethics-card">
+                    <div class="dash-card-header">
+                        <div class="dash-card-title">⚖️ AI Ethics & Privacy Compliance</div><span class="badge-rag">POLICY</span></div>
+                    <div class="ethics-grid">
+                        <div class="ethics-item">
+                            <div class="ethics-icon">🔒</div>
+                            <div class="ethics-name">Data Anonymization</div>
+                            <div class="ethics-desc">Worker identities are anonymized — no biometric storage of facial data. GDPR compliant.</div>
+                            <div class="ethics-status enabled">ENABLED</div>
+                        </div>
+                        <div class="ethics-item">
+                            <div class="ethics-icon">🚨</div>
+                            <div class="ethics-name">False Alarm Filter</div>
+                            <div class="ethics-desc">3-second confirmation delay prevents single-frame false positives from triggering alerts.</div>
+                            <div class="ethics-status enabled">ACTIVE</div>
+                        </div>
+                        <div class="ethics-item">
+                            <div class="ethics-icon">🧠</div>
+                            <div class="ethics-name">Human Oversight</div>
+                            <div class="ethics-desc">All critical AI decisions require supervisor confirmation. AI suggests — humans decide.</div>
+                            <div class="ethics-status warning">PARTIAL</div>
+                        </div>
+                        <div class="ethics-item">
+                            <div class="ethics-icon">📊</div>
+                            <div class="ethics-name">Audit Trail</div>
+                            <div class="ethics-desc">All detections, alerts, and model changes are logged with timestamps for audit.</div>
+                            <div class="ethics-status enabled">ENABLED</div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- NATURAL LANGUAGE RULE COMPILER -->
+                <div class="dash-card ethics-card" style="margin-top: 20px;">
+                    <div class="dash-card-header">
+                        <div class="dash-card-title">Phase 4: Natural Language Rule Compiler</div><span class="badge-hazard" style="background:#8b5cf6">NL AI</span></div>
+                    <div style="padding: 15px;">
+                        <p style="font-size: 0.85rem; color: #8b949e; margin-bottom: 15px;">Translate plain English safety rules into active Python executable code instantly using our Rule Compiler Engine.</p>
+                        <div style="display: flex; gap: 10px;">
+                            <input type="text" id="nl-rule-input" class="form-control" style="flex:1" placeholder="e.g. 'If a worker is near a forklift, require safety vest and hardhat'">
+                            <button id="btn-compile-rule" class="btn btn-primary" onclick="compileNlRule()">Compile Rule</button>
+                        </div>
+                        <pre id="compiled-rule-output" style="margin-top: 15px; background: #0d1117; padding: 15px; border-radius: 8px; border: 1px solid var(--border); font-family: monospace; font-size: 0.8rem; color: #79c0ff; min-height: 80px; white-space: pre-wrap;">// Compiled Python AST will appear here...</pre>
+                    </div>
+                </div>
+            </div>
+
+<!-- ==================== DRONE PAGE ==================== -->
+            <div class="page" id="page-drone">
+                <div>
+                    <h2 class="section-title">Drone Monitor</h2>
+                    <p class="section-sub">AI-guided drone surveillance for elevated zones, scaffolding, and wide construction areas</p>
+                </div>
+                <div class="drone-layout">
+                    <div class="drone-main">
+                        <div class="drone-status-banner" id="drone-banner">
+                            <div class="drone-banner-icon">⬡</div>
+                            <div>
+                                <div class="drone-banner-title">No Drones Active</div>
+                                <div class="drone-banner-sub">Deploy a drone to begin aerial surveillance</div>
+                            </div>
+                            <button id="btn-deploy-drone" class="btn btn-primary">Deploy Drone</button>
+                        </div>
+                        <div id="drone-fleet" class="drone-fleet"></div>
+                        <div class="drone-map-section">
+                            <h3 class="chart-title">Drone Flight Path & Coverage Map</h3>
+                            <canvas id="drone-map" width="700" height="320" class="drone-map-canvas"></canvas>
+                        </div>
+                        <div class="drone-ai-reports">
+                            <h3 class="chart-title">AI Aerial Inspection Reports</h3>
+                            <div id="drone-reports" class="drone-reports-list"></div>
+                        </div>
+                    </div>
+                    <aside class="drone-sidebar">
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Drone Capabilities</h3>
+                            <div class="drone-caps">
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">📸</div>
+                                    <div class="dc-label">PPE Detection from Air</div>
+                                </div>
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">🏗️</div>
+                                    <div class="dc-label">Scaffold Inspection</div>
+                                </div>
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">🔥</div>
+                                    <div class="dc-label">Heat Anomaly Detection</div>
+                                </div>
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">📍</div>
+                                    <div class="dc-label">Hazard Zone Mapping</div>
+                                </div>
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">🚨</div>
+                                    <div class="dc-label">Emergency Response</div>
+                                </div>
+                                <div class="drone-cap-item">
+                                    <div class="dc-icon">🌙</div>
+                                    <div class="dc-label">Night Vision (IR)</div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="side-panel">
+                            <h3 class="side-panel-title">Fleet Status</h3>
+                            <div id="fleet-status" class="fleet-status-list">
+                                <p class="side-panel-sub">No drones deployed.</p>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+            </div>
+
+        </div>
+        <!-- /page-wrapper -->
+    </div>
+    <!-- /main-container -->
+
+    <!-- Hidden snap canvas -->
+    <canvas id="snap-canvas" class="hidden" width="320" height="240"></canvas>
+
+    <!-- Audio Consent Modal -->
+    <div id="audio-consent-modal" class="hidden" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 9999; display: flex; align-items: center; justify-content: center;">
+        <div style="background: #1e293b; padding: 24px; border-radius: 8px; max-width: 450px; text-align: left; border: 1px solid #8b5cf6;">
+            <h2 style="color: #a78bfa; margin-top: 0;">Confirm Audio Monitoring</h2>
+            <p style="font-size: 0.9rem; color: #cbd5e1; line-height: 1.5;">By enabling this, raw microphone audio will be streamed to transcription services to detect verbal distress calls.</p>
+            <p style="font-size: 0.9rem; color: #cbd5e1; line-height: 1.5;">Please review our <a href="data-privacy.html" target="_blank" style="color: #60a5fa;">Data & Privacy Policy</a> regarding retention and access.</p>
+            <div style="font-size: 0.8rem; color: #ef4444; border-left: 2px solid #ef4444; padding-left: 8px; margin: 16px 0;">
+                <strong>Requirement:</strong> Ensure physical on-floor signage and worker notification are in place prior to activation.
+            </div>
+            <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px;">
+                <button onclick="cancelAudioConsent()" style="padding: 8px 16px; background: transparent; border: 1px solid #475569; color: #fff; border-radius: 4px; cursor: pointer;">Cancel</button>
+                <button onclick="confirmAudioConsent()" style="padding: 8px 16px; background: #8b5cf6; border: none; color: #fff; font-weight: bold; border-radius: 4px; cursor: pointer;">I Confirm & Activate</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Video Violation Inspection Modal -->
+    <div id="video-violation-modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15,23,42,0.85); z-index: 10000; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
+        <div style="background: #1e293b; width: 500px; max-width: 90%; border-radius: 12px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);">
+            <div style="padding: 16px 24px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; background: #0f172a;">
+                <h3 style="margin: 0; color: #f8fafc; display: flex; align-items: center; gap: 8px;">
+                    <svg viewBox="0 0 24 24" width="18" height="18" stroke="#ef4444" stroke-width="2" fill="none"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+                    Violation Details
+                </h3>
+                <button onclick="closeVideoViolationModal()" style="background: none; border: none; color: #94a3b8; cursor: pointer; padding: 4px;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <div style="padding: 24px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
+                    <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
+                        <div style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 4px;">Time in Video</div>
+                        <div id="modal-vv-time" style="font-family: monospace; font-size: 1.1rem; color: var(--cyan);">0:00</div>
+                    </div>
+                    <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
+                        <div style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 4px;">Worker Tracking ID</div>
+                        <div id="modal-vv-worker" style="font-family: monospace; font-size: 1.1rem; color: #f8fafc;">Worker-1</div>
+                    </div>
+                    <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
+                        <div style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 4px;">Risk Assessment</div>
+                        <div><span id="modal-vv-risk" class="groq-risk-badge HIGH">HIGH</span></div>
+                    </div>
+                    <div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">
+                        <div style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 4px;">Detection Confidence</div>
+                        <div id="modal-vv-confidence" style="font-size: 1.1rem; color: #f8fafc;">95%</div>
+                    </div>
+                </div>
+                
+                <div style="margin-bottom: 20px;">
+                    <div style="font-size: 0.8rem; color: #94a3b8; margin-bottom: 6px;">Missing PPE</div>
+                    <div id="modal-vv-missing" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <!-- populated via JS -->
+                    </div>
+                </div>
+
+                <div style="background: rgba(244,63,94,0.1); border: 1px solid rgba(244,63,94,0.3); padding: 16px; border-radius: 8px; margin-bottom: 16px;">
+                    <div style="font-size: 0.8rem; color: #f43f5e; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+                        OSHA Regulation
+                    </div>
+                    <div id="modal-vv-osha" style="font-size: 0.9rem; color: #f8fafc; line-height: 1.4;">
+                        OSHA 1910.132 - General PPE Requirements.
+                    </div>
+                </div>
+
+                <div style="background: rgba(168,85,247,0.1); border: 1px solid rgba(168,85,247,0.3); padding: 16px; border-radius: 8px;">
+                    <div style="font-size: 0.8rem; color: #a855f7; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="10"></circle><polyline points="12 16 16 12 12 8"></polyline><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+                        Recommended Action
+                    </div>
+                    <div id="modal-vv-ai" style="font-size: 0.9rem; color: #f8fafc; line-height: 1.4;">
+                        Immediately halt operation. Issue required safety equipment before allowing worker to re-enter zone.
+                    </div>
+                </div>
+            </div>
+            <div style="padding: 16px 24px; background: #0f172a; border-top: 1px solid #334155; display: flex; justify-content: flex-end; gap: 12px;">
+                <button onclick="closeVideoViolationModal()" class="btn btn-secondary" style="background: transparent; border: 1px solid #475569;">Close</button>
+                <button onclick="closeVideoViolationModal()" class="btn btn-primary" style="background: #ef4444; border: none;">Acknowledge</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Deep AI Executive Investigator Report Modal -->
+    <div id="investigator-modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15,23,42,0.85); z-index: 10000; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
+        <div style="background: #1e293b; width: 750px; max-width: 95%; max-height: 85vh; border-radius: 12px; border: 1px solid #7c3aed; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(124, 58, 237, 0.3); display: flex; flex-direction: column;">
+            <div style="padding: 16px 24px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; background: #0f172a;">
+                <h3 style="margin: 0; color: #f8fafc; display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 1.2rem;">🧠</span>
+                    Deep AI Safety Investigation Report
+                </h3>
+                <button onclick="document.getElementById('investigator-modal').style.display = 'none'" style="background: none; border: none; color: #94a3b8; cursor: pointer; padding: 4px;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <div style="padding: 24px; overflow-y: auto; flex: 1;">
+                <div id="modal-investigate-result-container" style="display: block;">
+                    <div style="color: #a78bfa; font-weight: bold; margin-bottom: 8px; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em;">📋 Executive Safety Assessment:</div>
+                    <div id="investigate-result" style="color: #f8fafc; background: rgba(124, 58, 237, 0.08); padding: 16px; border: 1px solid rgba(124, 58, 237, 0.3); border-radius: 8px; font-size: 0.88rem; line-height: 1.6; max-height: 350px; overflow-y: auto; white-space: pre-wrap;">
+                        Generating Deep AI Executive Report (This may take a moment)...
+                    </div>
+                    
+                    <div style="color: #94a3b8; font-weight: bold; margin-top: 16px; margin-bottom: 6px; font-size: 0.75rem; text-transform: uppercase;">🔍 Raw Telemetry / Audit Payload:</div>
+                    <div id="investigate-raw-result" style="color: #cbd5e1; background: #0f172a; padding: 12px; border: 1px solid #334155; border-radius: 6px; font-family: monospace; font-size: 0.72rem; max-height: 150px; overflow-y: auto; white-space: pre-wrap;"></div>
+                </div>
+            </div>
+            <div style="padding: 16px 24px; background: #0f172a; border-top: 1px solid #334155; display: flex; justify-content: flex-end; gap: 12px;">
+                <button onclick="document.getElementById('investigator-modal').style.display = 'none'" class="btn btn-secondary" style="background: transparent; border: 1px solid #475569;">Close</button>
+                <button onclick="exportVideoReportCSV(); document.getElementById('investigator-modal').style.display = 'none';" class="btn btn-primary" style="background: linear-gradient(135deg, #7c3aed, #4f46e5); border: none;">Export Audit CSV</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js?v=3"></script>
+
+    <!-- URGENT EMERGENCY MODAL (Phase 13 & 14) -->
+    <div id="urgent-emergency-modal" class="urgent-modal-overlay hidden">
+        <div class="urgent-modal-card">
+            <div class="urgent-modal-header">
+                <div class="urgent-modal-title">🚨 URGENT SAFETY INCIDENT</div>
+                <button class="urgent-modal-close" onclick="closeUrgentModal()">✕</button>
+            </div>
+            <div class="urgent-modal-body">
+                <div class="urgent-detail-row"><span class="ud-label">Worker ID:</span><span class="ud-val" id="um-worker-id">W-001</span></div>
+                <div class="urgent-detail-row"><span class="ud-label">Incident Type:</span><span class="ud-val red" id="um-type">Possible Fall-Related Emergency</span></div>
+                <div class="urgent-detail-row"><span class="ud-label">Zone / Camera:</span><span class="ud-val" id="um-zone">Zone B / CAM-01</span></div>
+                <div class="urgent-detail-row"><span class="ud-label">Timestamp:</span><span class="ud-val" id="um-time">--:--:--</span></div>
+                <div class="urgent-detail-row"><span class="ud-label">Confidence:</span><span class="ud-val" id="um-conf">94%</span></div>
+                <div class="urgent-evidence-box">
+                    <div class="ud-label">Observed Evidence:</div>
+                    <ul id="um-evidence-list">
+                        <li>Rapid vertical drop detected</li>
+                        <li>Torso horizontal angle: 78°</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="urgent-modal-actions">
+                <button class="btn btn-primary" onclick="investigateCurrentUrgentIncident()">🔬 View Incident & RAG Report</button>
+                <button class="btn btn-warning" onclick="acknowledgeUrgentIncident()" style="background:#f59e0b; color:#000;">✅ Acknowledge</button>
+                <button class="btn btn-secondary" onclick="dismissUrgentIncident()">Dismiss</button>
+                <button class="btn btn-outline" onclick="closeUrgentModal(); navigateTo('live-detection', 'Live Camera');">📹 Open Live Camera</button>
+            </div>
+        </div>
+    </div>
+
+</body>
+
+</html>
