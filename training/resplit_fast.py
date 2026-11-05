@@ -1,6 +1,9 @@
-import random, re, shutil
+import random
+import re
+import shutil
 from collections import defaultdict
 from pathlib import Path
+
 SRC = Path("..") / "datasets" / "ppe_dataset"
 DST = Path("..") / "datasets" / "ppe_dataset_split"
 VAL_FRAC, SEED = 0.15, 42

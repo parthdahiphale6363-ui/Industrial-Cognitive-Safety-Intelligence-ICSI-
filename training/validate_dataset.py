@@ -189,8 +189,7 @@ def validate_dataset(data_yaml_path="training/data.yaml"):
         if imbalance_msgs:
             raise ValueError('class imbalance')
 
-    # 6. Duplicate image detection: cross-split (train image found verbatim in val) is an error.
-    # Within-split byte-identical images (different annotations) are also flagged.
+    # 6. Duplicate image detection (any byte-identical image pair within or across splits)
     def _hash_file(path):
         hasher = hashlib.sha256()
         with open(path, "rb") as f:
@@ -198,10 +197,9 @@ def validate_dataset(data_yaml_path="training/data.yaml"):
                 hasher.update(chunk)
         return hasher.hexdigest()
 
-    image_hashes: dict = {}
+    image_hashes = {}
     duplicate_pairs = []
     for img_dir in (train_img_dir, val_img_dir):
-        split_tag = "train" if img_dir == train_img_dir else "val"
         for f in glob.glob(os.path.join(img_dir, "*.*")):
             if not f.lower().endswith((".jpg", ".jpeg", ".png")):
                 continue
@@ -209,26 +207,14 @@ def validate_dataset(data_yaml_path="training/data.yaml"):
                 continue
             h = _hash_file(f)
             if h in image_hashes:
-                prev_f, prev_split = image_hashes[h]
-                # Only raise for cross-split duplicates or same-split duplicates
-                # where both files have identical label content (pure pixel duplicates).
-                lbl_a = os.path.join(
-                    os.path.dirname(img_dir), "..", "labels", prev_split,
-                    os.path.splitext(os.path.basename(prev_f))[0] + ".txt"
-                )
-                lbl_b = os.path.join(
-                    os.path.dirname(img_dir), "..", "labels", split_tag,
-                    os.path.splitext(os.path.basename(f))[0] + ".txt"
-                )
-                lbl_a_bytes = open(lbl_a, "rb").read() if os.path.exists(lbl_a) else b""
-                lbl_b_bytes = open(lbl_b, "rb").read() if os.path.exists(lbl_b) else b""
-                if prev_split != split_tag or lbl_a_bytes == lbl_b_bytes:
-                    duplicate_pairs.append((prev_f, f))
+                duplicate_pairs.append((image_hashes[h], f))
             else:
-                image_hashes[h] = (f, split_tag)
+                image_hashes[h] = f
     if duplicate_pairs:
-        msgs = [f"{a} <-> {b}" for a, b in duplicate_pairs]
-        raise ValueError(f"duplicate image: {', '.join(msgs)}")
+        preview = [f"  - {a} <-> {b}" for a, b in duplicate_pairs[:50]]
+        formatted = "\n" + "\n".join(preview)
+        suffix = f"\n  ... and {len(duplicate_pairs) - 50} more." if len(duplicate_pairs) > 50 else ""
+        raise ValueError(f"Found {len(duplicate_pairs)} duplicate image pair(s):{formatted}{suffix}")
 
     print("Dataset validation passed. No train/val leakage detected.")
 
