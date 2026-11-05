@@ -166,7 +166,11 @@ class YOLODetector:
                 return
 
             # ── Priority 1.5: Model Registry ─────────────────────────────
-            registry_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "training", "registry_meta.json")
+            registry_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "training",
+            "registry_meta.json",
+        )
             if os.path.exists(registry_path):
                 try:
                     import json
@@ -286,23 +290,25 @@ class YOLODetector:
         apply_clahe: bool = True,
         clahe_clip: float = 2.0,
         nms_iou: float = 0.45,
+        conf: float = 0.10,
+        augment: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Run YOLOv8 inference on a single frame.
 
-        Returns list of detections:
-        [
-            {
-                "class": "hardhat" | "no_hardhat" | "person" | ...,
-                "raw_class": str (original model class name),
-                "confidence": float (0-1),
-                "bbox": [x1, y1, x2, y2],   # pixel coordinates
-                "bbox_xywh": [cx, cy, w, h], # center-format
-            },
-            ...
-        ]
+        Parameters:
+            image: Input frame as numpy array (BGR).
+            apply_clahe: Whether to apply CLAHE contrast enhancement before inference.
+            clahe_clip: Clipping limit for CLAHE equalization.
+            nms_iou: Non-maximum suppression IoU threshold.
+            conf: Base confidence threshold for model inference prior to per-class filtering.
+            augment: Whether to enable Test Time Augmentation (TTA).
         """
         if not self.model_loaded or self.model is None:
+            return []
+
+        if not isinstance(image, np.ndarray) or image.size == 0:
+            logger.error("Invalid image input: expected non-empty numpy.ndarray.")
             return []
 
         # Apply CLAHE preprocessing
@@ -312,11 +318,11 @@ class YOLODetector:
         try:
             results = self.model(
                 image,
-                conf=0.10,       # Low initial threshold; per-class filtering below
+                conf=conf,
                 iou=nms_iou,
                 verbose=False,
                 imgsz=640,       # Optimized fast-path 640 resolution
-                augment=False,   # TTA creates duplicate person boxes; set False for accurate counting
+                augment=augment, # Test-Time Augmentation (TTA)
             )
         except Exception as e:
             logger.error(f"YOLO inference failed: {e}")
@@ -470,7 +476,7 @@ class YOLODetector:
                 for item in ppe_items:
                     # Check if this item overlaps with the person bbox
                     ix1, iy1, ix2, iy2 = item["bbox"]
-                    
+
                     # Expand person bbox by 15% to catch PPE on the edges (e.g. hardhats on top of heads)
                     pw_margin = (px2 - px1) * 0.15
                     ph_margin = (py2 - py1) * 0.15
@@ -480,7 +486,7 @@ class YOLODetector:
                         px2 + pw_margin,
                         py2 + ph_margin
                     ]
-                    
+
                     overlap = self._bbox_overlap_ratio(
                         [ix1, iy1, ix2, iy2], expanded_person_bbox
                     )
