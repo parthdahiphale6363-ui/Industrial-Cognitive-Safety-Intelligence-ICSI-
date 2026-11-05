@@ -9,10 +9,11 @@ and applies temporal multi-signal reasoning for:
 - Possible Sleeping / Drowsiness detection
 - Abnormal / Unsafe Posture detection
 """
-import time
-import math
 import logging
-from typing import Dict, List, Any, Optional, Tuple
+import math
+import time
+from typing import Any, Dict, List, Optional
+
 from icsi.config import settings
 
 logger = logging.getLogger("icsi.temporal_engine")
@@ -36,6 +37,7 @@ class WorkerFrameSnapshot:
         self.head_tilt = pose_data.get("head_tilt_deg", 0.0)
         self.is_horizontal = pose_data.get("is_horizontal", False)
         self.is_phone_gesture = pose_data.get("is_phone_gesture", False)
+        self.has_cell_phone = pose_data.get("has_cell_phone", False)
         self.keypoints = pose_data.get("keypoints", {})
         self.zone = zone
 
@@ -65,7 +67,6 @@ class TemporalWorkerState:
             return []
 
         events = []
-        now = current.timestamp
 
         # ── 1. FALL / COLLAPSE DETECTION ─────────────────────────────────────
         fall_event = self._evaluate_fall(current)
@@ -269,17 +270,20 @@ class TemporalWorkerState:
             return None
 
         gesture_count = sum(1 for s in recent if getattr(s, "is_phone_gesture", False))
-        if gesture_count >= max(1, len(recent) * 0.40):
+        obj_count = sum(1 for s in recent if getattr(s, "has_cell_phone", False))
+        has_signal = gesture_count >= max(1, len(recent) * 0.40) or obj_count >= 1
+
+        if has_signal:
+            conf = 0.95 if (gesture_count > 0 and obj_count > 0) else 0.85
             return {
                 "type": "CELL_PHONE_USE",
                 "severity": "SAFETY_ALERT",
                 "severity_level": 2,
-                "confidence": 0.85,
+                "confidence": conf,
                 "title": "Cell Phone Usage / Distracted Worker",
                 "description": f"Worker {self.worker_id} observed using a cell phone in active operational zone.",
                 "evidence_notes": [
-                    "Wrist-to-head phone gesture detected over sliding window",
-                    f"Sustained posture frames: {gesture_count}/{len(recent)}",
+                    f"Pose gesture: {gesture_count}/{len(recent)} frames; Object detected: {obj_count > 0}",
                 ],
                 "timestamp": current.timestamp,
                 "worker_id": self.worker_id,

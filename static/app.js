@@ -936,6 +936,9 @@ async function runDetectionLoop() {
           trackerEl.textContent = `Tracked: ${stats.confirmed || 0} | IDs: ${stats.total_ids_assigned || 0}`;
       }
   }
+  if (lastYoloResponse?.fire_hazard) {
+      drawFireHazard(ctx, lastYoloResponse.fire_hazard);
+  }
 
   // Engine indicator badge on canvas
   {
@@ -3995,6 +3998,37 @@ function renderTrackedWorker(ctx, worker, rules, animStates, pillBadges, engine)
         });
     }
 
+    // 6b. Behavioral Risk Scene Badges (Fall, Sleep, Phone, Unresponsive)
+    const riskBadges = worker.risk_badges || [];
+    if (riskBadges.length > 0) {
+        riskBadges.forEach((rb, rIdx) => {
+            let badgeText = '';
+            let badgeColor = '#ef4444';
+            if (rb === 'FALLEN') { badgeText = '🚨 FALLEN / COLLAPSE'; badgeColor = '#ef4444'; }
+            else if (rb === 'CELL_PHONE') { badgeText = '📱 CELL PHONE IN USE'; badgeColor = '#f97316'; }
+            else if (rb === 'SLEEPING') { badgeText = '💤 SLEEPING / DROWSY'; badgeColor = '#eab308'; }
+            else if (rb === 'UNRESPONSIVE') { badgeText = '🚨 UNRESPONSIVE'; badgeColor = '#b91c1c'; }
+            else if (rb === 'IMMOBILE') { badgeText = '⚠️ IMMOBILE WORKER'; badgeColor = '#f59e0b'; }
+
+            if (badgeText) {
+                const bY = y1 - 22 - (rIdx * 22);
+                ctx.save();
+                ctx.font = 'bold 11px Inter, sans-serif';
+                const bW = ctx.measureText(badgeText).width + 16;
+                ctx.fillStyle = badgeColor;
+                ctx.beginPath();
+                ctx.roundRect(x1, bY, bW, 20, 4);
+                ctx.fill();
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'top';
+                ctx.fillText(badgeText, x1 + 8, bY + 4);
+                ctx.restore();
+                pillBadges.push(`<span class="pill-badge pill-red">${badgeText}</span>`);
+            }
+        });
+    }
+
     // 7. Violation pulse animation
     if (!animStates[workerId]) {
         animStates[workerId] = { active: false, type: null, startTime: 0, lastCompliant: worker.compliant };
@@ -4016,6 +4050,35 @@ function renderTrackedWorker(ctx, worker, rules, animStates, pillBadges, engine)
 }
 
 // --- Get current rules from UI checkboxes ---
+
+// --- Visual Fire Hazard Overlay ---
+function drawFireHazard(ctx, fireHazard) {
+    if (!fireHazard || !fireHazard.has_fire) return;
+    const bboxes = fireHazard.bboxes || [];
+    ctx.save();
+    bboxes.forEach(([fx1, fy1, fx2, fy2]) => {
+        const fw = fx2 - fx1, fh = fy2 - fy1;
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 4]);
+        ctx.strokeRect(fx1, fy1, fw, fh);
+        ctx.setLineDash([]);
+
+        const badgeText = `🔥 FIRE HAZARD (${(fireHazard.confidence * 100).toFixed(0)}%)`;
+        ctx.font = 'bold 12px Inter, sans-serif';
+        const bW = ctx.measureText(badgeText).width + 16;
+        ctx.fillStyle = '#dc2626';
+        ctx.beginPath();
+        ctx.roundRect(fx1, Math.max(0, fy1 - 24), bW, 22, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(badgeText, fx1 + 8, Math.max(0, fy1 - 24) + 4);
+    });
+    ctx.restore();
+}
+
 function getCurrentRules(suffix) {
     suffix = suffix || '';
     return {
@@ -4023,6 +4086,11 @@ function getCurrentRules(suffix) {
         vest: document.getElementById('rule-vest' + suffix)?.checked ?? true,
         mask: document.getElementById('rule-mask' + suffix)?.checked ?? true,
         glasses: document.getElementById('rule-glasses' + suffix)?.checked ?? false,
+        fall_detection: document.getElementById('rule-fall' + suffix)?.checked ?? true,
+        cell_phone: document.getElementById('rule-phone' + suffix)?.checked ?? true,
+        sleeping: document.getElementById('rule-sleep' + suffix)?.checked ?? true,
+        unresponsive: document.getElementById('rule-unresponsive' + suffix)?.checked ?? true,
+        fire: document.getElementById('rule-fire' + suffix)?.checked ?? true,
     };
 }
 
@@ -4278,6 +4346,9 @@ async function runVideoDetectionLoop() {
         // Always update totalPersons from YOLO (even if 0)
         totalPersons = videoTrackedWorkersCache.length;
         if (videoTrackedWorkersCache.length > 0) {
+            if (videoLastYoloResponse?.fire_hazard) {
+                drawFireHazard(ctx, videoLastYoloResponse.fire_hazard);
+            }
             const workers = videoTrackedWorkersCache;
             workers.forEach(worker => {
                 const isViol = renderTrackedWorker(ctx, worker, rules, videoWorkerAnimationStates, pillBadges, videoLastYoloResponse?.engine || 'yolo');
@@ -4299,6 +4370,29 @@ async function runVideoDetectionLoop() {
                             isYolo: true
                         });
                         renderVideoViolations();
+                    }
+
+                    // Record behavioral risk events (Fall, Phone, Sleep, Unresponsive)
+                    if (worker.behavior_events && worker.behavior_events.length > 0) {
+                        worker.behavior_events.forEach(bEv => {
+                            const bTitle = bEv.title || bEv.type;
+                            const lastBehav = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 2.0 && v.type === bEv.type);
+                            if (!lastBehav) {
+                                uploadedVideoViolations.push({
+                                    id: `V-BEHAV-${Date.now()}-${Math.floor(Math.random()*1000)}`,
+                                    time: currentTime,
+                                    worker_id: worker.worker_id || 'Unknown',
+                                    type: bEv.type,
+                                    missing: [bTitle],
+                                    conf: bEv.confidence || 0.85,
+                                    risk: bEv.severity === 'EMERGENCY' ? 'CRITICAL' : 'HIGH',
+                                    regulations: [],
+                                    details: `${worker.worker_id || 'Worker'}: ${bTitle}`,
+                                    isYolo: true
+                                });
+                                renderVideoViolations();
+                            }
+                        });
                     }
                 }
             });
@@ -4609,8 +4703,13 @@ function renderVideoViolations() {
             const leftPct = (v.time / video.duration) * 100;
             m.style.left = leftPct + '%';
             m.style.width = '3px';
-            m.style.background = '#f43f5e';
-            m.style.boxShadow = '0 0 5px #f43f5e';
+            let markerColor = '#f43f5e';
+            if (v.type === 'FALL' || v.risk === 'CRITICAL') markerColor = '#ef4444';
+            else if (v.type === 'CELL_PHONE_USE') markerColor = '#f97316';
+            else if (v.type === 'POSSIBLE_SLEEPING') markerColor = '#eab308';
+            else if (v.type === 'FIRE_HAZARD') markerColor = '#dc2626';
+            m.style.background = markerColor;
+            m.style.boxShadow = `0 0 6px ${markerColor}`;
             m.style.cursor = 'pointer';
             m.style.zIndex = '5';
             m.title = `Violation at ${formatTime(v.time)}`;

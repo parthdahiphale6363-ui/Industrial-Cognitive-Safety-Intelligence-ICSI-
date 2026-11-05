@@ -328,6 +328,7 @@ def api_detect_yolo(req: YOLOFrameRequest):
             "zone": req.zone,
             "frame_id": req.frame_id,
             "workers": scored_workers,
+            "fire_hazard": inc_results.get("fire_hazard", {}),
             "all_detections": analysis.get("all_detections", []),
             "emergencies": active_emergencies,
             "safety_alerts": safety_alerts,

@@ -90,6 +90,23 @@ PPE_CLASS_MAP = {
     "worker": "person",
     "Worker": "person",
 
+    # Boots / Footwear
+    "Boots": "boots",
+    "boots": "boots",
+    "shoes": "boots",
+    "Shoes": "boots",
+    "footwear": "boots",
+
+    # Hearing protection
+    "Ear-protection": "ear_protection",
+    "ear-protection": "ear_protection",
+    "ear protection": "ear_protection",
+    "hearing protection": "ear_protection",
+
+    # Gloves / Hand protection
+    "gloves": "gloves",
+    "Gloves": "gloves",
+
     # Cell phone
     "cell phone": "cell_phone",
     "mobile phone": "cell_phone",
@@ -108,6 +125,9 @@ CLASS_CONFIDENCE_THRESHOLDS = {
     "no_mask": 0.15,
     "glasses": 0.20,
     "no_glasses": 0.20,
+    "boots": 0.20,
+    "gloves": 0.20,
+    "ear_protection": 0.20,
     "cell_phone": 0.25,
     "person": 0.35,
 }
@@ -405,6 +425,42 @@ class YOLODetector:
 
         return intersection / max(union, 1e-6)
 
+    def _detect_cell_phones(self, image: np.ndarray) -> List[Dict[str, Any]]:
+        """Run secondary detection for cell phone objects using pre-trained COCO model."""
+        if not hasattr(self, "_coco_model") or self._coco_model is None:
+            coco_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "yolov8n.pt")
+            if os.path.exists(coco_path):
+                try:
+                    from ultralytics import YOLO
+                    self._coco_model = YOLO(coco_path)
+                except Exception as e:
+                    logger.debug(f"COCO model load notice: {e}")
+                    self._coco_model = False
+            else:
+                self._coco_model = False
+
+        if not self._coco_model:
+            return []
+
+        try:
+            results = self._coco_model(image, classes=[67], conf=0.20, verbose=False, imgsz=640)
+            phones = []
+            for r in results:
+                if r.boxes is not None:
+                    for i in range(len(r.boxes)):
+                        xyxy = r.boxes.xyxy[i].cpu().numpy().tolist()
+                        conf = float(r.boxes.conf[i])
+                        phones.append({
+                            "class": "cell_phone",
+                            "raw_class": "cell phone",
+                            "confidence": round(conf, 4),
+                            "bbox": [round(v, 1) for v in xyxy],
+                        })
+            return phones
+        except Exception as e:
+            logger.debug(f"Cell phone secondary detection error: {e}")
+            return []
+
     def analyze_workers(
         self,
         image: np.ndarray,
@@ -432,6 +488,10 @@ class YOLODetector:
         }
         """
         detections = self.detect_frame(image, apply_clahe=apply_clahe)
+
+        if rules.get("cell_phone"):
+            phone_items = self._detect_cell_phones(image)
+            detections.extend(phone_items)
 
         # Separate persons from PPE items
         persons = [d for d in detections if d["class"] == "person"]
@@ -546,6 +606,11 @@ class YOLODetector:
                 else:
                     risk_level = "MEDIUM"
 
+            has_cell_phone = any(
+                item["class"] == "cell_phone" and self._bbox_overlap_ratio(item["bbox"], [px1 - pw*0.15, py1 - ph*0.15, px2 + pw*0.15, py2 + ph*0.15]) > 0.05
+                for item in ppe_items
+            )
+
             workers.append({
                 "bbox": person["bbox"],
                 "bbox_xywh": person["bbox_xywh"],
@@ -553,6 +618,7 @@ class YOLODetector:
                 "ppe_status": ppe_status,
                 "missing_ppe": missing_ppe,
                 "compliant": compliant,
+                "has_cell_phone": has_cell_phone,
                 "risk_level": risk_level,
                 "osha_refs": [PPE_OSHA_REFS[t] for t in rules if rules[t] and not ppe_status.get(t, {}).get("detected", True) and t in PPE_OSHA_REFS],
             })

@@ -10,18 +10,19 @@ Integrates:
 - Evidence & Event Store Persistence (icsi/events/store.py)
 - AlertProvider Notifications (icsi/alert_provider.py)
 """
-import time
 import logging
-from typing import Dict, List, Any, Optional
+import time
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 
-from icsi.pose_estimator import get_pose_estimator
-from icsi.temporal_engine import get_temporal_engine
-from icsi.severity_engine import SeverityEngine
 from icsi.alert_cooldown import get_cooldown_manager
 from icsi.alert_provider import get_alert_registry
 from icsi.events.store import get_event_store
-from icsi.events.schema import EventCreate
+from icsi.fire_detector import get_fire_detector
+from icsi.pose_estimator import get_pose_estimator
+from icsi.severity_engine import SeverityEngine
+from icsi.temporal_engine import get_temporal_engine
 
 logger = logging.getLogger("icsi.incident_engine")
 
@@ -37,6 +38,7 @@ class IncidentEngine:
         self.temporal_engine = get_temporal_engine()
         self.cooldown_manager = get_cooldown_manager()
         self.alert_registry = get_alert_registry()
+        self.fire_detector = get_fire_detector()
 
     def process_frame_workers(
         self,
@@ -70,11 +72,14 @@ class IncidentEngine:
 
             # 1. Pose estimation
             pose_data = self.pose_estimator.estimate_pose(image, bbox)
+            if worker.get("has_cell_phone"):
+                pose_data["has_cell_phone"] = True
             worker["pose_data"] = pose_data
 
             # Filter out low-confidence static background objects (e.g., empty car seats/chairs)
-            if self.pose_estimator.model_loaded and not pose_data.get("has_real_pose", True) and worker.get("confidence", 0.0) < 0.55:
-                logger.info(f"Filtered false-positive object detection (empty seat/chair without human pose): {worker_id}")
+            is_low_conf = worker.get("confidence", 0.0) < 0.55
+            if self.pose_estimator.model_loaded and not pose_data.get("has_real_pose", True) and is_low_conf:
+                logger.info(f"Filtered false-positive object detection (no human pose): {worker_id}")
                 continue
 
             # 2. Routine PPE Violations (Level 1)
@@ -134,13 +139,48 @@ class IncidentEngine:
                         self.alert_registry.dispatch_all(record)
                         self._persist_to_event_store(record)
 
+            worker["behavior_events"] = behavior_events
+            risk_badges = []
+            for b_ev in behavior_events:
+                b_type = b_ev.get("type", "")
+                if b_type in ("FALL", "PROLONGED_LYING"):
+                    risk_badges.append("FALLEN")
+                elif b_type == "CELL_PHONE_USE":
+                    risk_badges.append("CELL_PHONE")
+                elif b_type == "POSSIBLE_SLEEPING":
+                    risk_badges.append("SLEEPING")
+                elif b_type == "PROLONGED_IMMOBILITY":
+                    risk_badges.append("UNRESPONSIVE" if b_ev.get("severity") == "EMERGENCY" else "IMMOBILE")
+            worker["risk_badges"] = risk_badges
             processed_workers.append(worker)
+
+        fire_res = self.fire_detector.detect(image) if image is not None else {"has_fire": False}
+        if fire_res.get("has_fire"):
+            fire_payload = SeverityEngine.format_incident(
+                incident_id=f"INC-{int(now * 1000)}-FIRE",
+                worker_id="ZONE",
+                event_type="FIRE_HAZARD",
+                timestamp=now,
+                zone=zone,
+                confidence=fire_res.get("confidence", 0.90),
+                evidence_notes=[
+                    f"Active fire/smoke: {fire_res.get('flame_pixels', 0)}px ({fire_res.get('area_pct', 0)}% of zone)"
+                ],
+                ppe_status={},
+                pose_data={},
+            )
+            is_new, record = self.cooldown_manager.process_event(fire_payload)
+            active_emergencies.append(record)
+            if is_new:
+                self.alert_registry.dispatch_all(record)
+                self._persist_to_event_store(record)
 
         return {
             "active_emergencies": active_emergencies,
             "safety_alerts": safety_alerts,
             "routine_violations": routine_violations,
             "processed_workers": processed_workers,
+            "fire_hazard": fire_res,
             "summary": {
                 "workers": len(processed_workers),
                 "violations": len(routine_violations),
@@ -161,7 +201,10 @@ class IncidentEngine:
                 "severity": incident["severity"],
                 "confidence": incident["confidence"],
                 "source": "incident_engine",
-                "description": f"{incident.get('severity_label', 'Incident')}: {incident.get('type')} on worker {incident['worker_id']}",
+                "description": (
+                    f"{incident.get('severity_label', 'Incident')}: "
+                    f"{incident.get('type')} on worker {incident['worker_id']}"
+                ),
             }
             store.create_event(data)
         except Exception as e:
