@@ -1,0 +1,6 @@
+# Development requirements
+ruff
+pytest
+fastapi
+httpx
+
