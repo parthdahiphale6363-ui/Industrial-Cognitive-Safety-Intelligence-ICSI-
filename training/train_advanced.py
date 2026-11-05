@@ -77,20 +77,23 @@ def run_training(
         from training.registry import promote_model
 
         logger.info("Evaluating trained weights against quality gate...")
-        eval_res = evaluate_model(weights_path=str(best_pt), data_yaml=str(data_path), floor=0.50)
-        score = eval_res.get("map50_95", 0.0)
-        passed = eval_res.get("passed", False)
-        logger.info(f"Evaluation mAP@0.5:0.95: {score:.4f} (passed={passed})")
-
-        if eval_res.get("passed"):
-            logger.info("Quality floor passed! Promoting weights to active model registry...")
-            meta = promote_model(weights_path=str(best_pt), notes=f"Trained {epochs} epochs on {data_yaml} ({name})")
-            logger.info(f"Model successfully promoted: {meta.get('active_version')} -> {meta.get('active_model_path')}")
-        else:
-            logger.warning(
-                f"Trained model scored {eval_res.get('map50_95', 0.0):.4f}, which does not satisfy the 0.50 floor. "
-                "Weights retained in runs/ but not promoted."
+        try:
+            map50_95, summary = evaluate_model(
+                model_path=str(best_pt),
+                data_yaml=str(data_path),
+                imgsz=imgsz,
+                batch_size=batch,
+                conf_floor=0.50,
             )
+            logger.info(f"Evaluation mAP@0.5:0.95: {map50_95:.4f}")
+            if map50_95 >= 0.50:
+                logger.info("Quality floor passed! Promoting weights to active model registry...")
+                desc = f"Trained {epochs} epochs on {data_yaml} ({name})"
+                promote_model(str(best_pt), map50_95, description=desc, floor=0.50)
+            else:
+                logger.warning(f"Trained model scored {map50_95:.4f} < 0.50 floor. Not promoted.")
+        except ValueError as e:
+            logger.warning(f"Model REJECTED from promotion: {e}")
 
     return str(best_pt)
 

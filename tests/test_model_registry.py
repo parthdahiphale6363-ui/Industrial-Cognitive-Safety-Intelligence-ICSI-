@@ -61,3 +61,25 @@ def test_rollback(mock_registry_file):
         data = json.load(f)
 
     assert data["active_model_path"] == "yolov8n.pt"
+
+def test_promotion_path_rejects_subfloor_map50_95(mock_registry_file):
+    # A model with mAP@0.5:0.95 = 0.35 and mAP@0.5 = 0.516 must be rejected by the promotion path
+    map50_95 = 0.35
+    map50 = 0.516
+    summary = {"map50": map50, "map50_95": map50_95}
+
+    # The promotion path must use mAP@0.5:0.95 (0.35), not summary.get("map50", map50_95)
+    score_for_registry = map50_95
+    promoted = registry.promote_model(
+        "subfloor_model.pt",
+        score_for_registry,
+        description=f"mAP@0.5={summary['map50']}",
+        custom_path=str(mock_registry_file),
+        floor=0.50,
+    )
+    assert promoted is False
+
+    with open(mock_registry_file, "r") as f:
+        data = json.load(f)
+    assert data["active_model_path"] == "yolov8n.pt"
+    assert len(data["versions"]) == 1

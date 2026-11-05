@@ -19,7 +19,17 @@ def save_registry(registry_data, custom_path=None):
     with open(path, 'w') as f:
         json.dump(registry_data, f, indent=4)
 
-def promote_model(new_weights_path: str, new_map50: float, description: str = "", custom_path: str = None):
+def promote_model(
+    new_weights_path: str,
+    new_map50: float,
+    description: str = "",
+    custom_path: str = None,
+    floor: float = 0.50,
+):
+    if new_map50 < floor:
+        print(f"New model score ({new_map50:.4f}) is below floor ({floor:.4f}). Rejecting.")
+        return False
+
     registry = load_registry(custom_path)
 
     active_path = registry.get("active_model_path", "yolov8n.pt")

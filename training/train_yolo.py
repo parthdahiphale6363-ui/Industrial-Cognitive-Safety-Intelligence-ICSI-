@@ -88,7 +88,10 @@ def train(
 
         # Attempt registry promotion
         desc = f"Fine-tuned {base_model} for {epochs} epochs"
-        promote_model(weights_path, summary.get("map50", map50_95), description=desc)
+        if map50_95 >= conf_floor:
+            promote_model(weights_path, map50_95, description=desc, floor=conf_floor)
+        else:
+            print(f"Model below floor ({map50_95:.4f} < {conf_floor:.4f}). Not promoted.")
     except ValueError as e:
         print(f"Model REJECTED from promotion: {e}")
 
