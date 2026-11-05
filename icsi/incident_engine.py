@@ -154,7 +154,12 @@ class IncidentEngine:
             worker["risk_badges"] = risk_badges
             processed_workers.append(worker)
 
-        fire_res = self.fire_detector.detect(image) if image is not None else {"has_fire": False}
+        worker_boxes = [w.get("bbox", []) for w in tracked_workers if w.get("bbox")]
+        fire_res = (
+            self.fire_detector.detect(image, exclude_bboxes=worker_boxes)
+            if image is not None
+            else {"has_fire": False}
+        )
         if fire_res.get("has_fire"):
             fire_payload = SeverityEngine.format_incident(
                 incident_id=f"INC-{int(now * 1000)}-FIRE",

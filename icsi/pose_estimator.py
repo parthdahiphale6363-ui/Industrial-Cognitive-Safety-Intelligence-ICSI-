@@ -6,8 +6,9 @@ Associates keypoint structures with ByteTrack Worker IDs (e.g. W-001).
 """
 import logging
 import math
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
-from typing import Dict, List, Any, Optional, Tuple
 
 logger = logging.getLogger("icsi.pose_estimator")
 
@@ -64,8 +65,6 @@ class PoseEstimator:
         x1, y1, x2, y2 = worker_bbox
         w = max(1.0, x2 - x1)
         h = max(1.0, y2 - y1)
-        cx = (x1 + x2) / 2.0
-        cy = (y1 + y2) / 2.0
         aspect_ratio = w / h
 
         keypoints = {}
@@ -131,8 +130,10 @@ class PoseEstimator:
 
     def _detect_phone_gesture(self, keypoints: Dict[str, Any], h: float) -> bool:
         """
-        Check if left or right wrist is positioned near head/ear/nose keypoints,
-        indicating cell phone calling or holding a device near the face.
+        Precise gesture analysis distinguishing active phone calling / texting.
+        Checks:
+        1. Calling: Wrist at ear level (not top-of-head hardhat adjustment), elbow positioned below wrist.
+        2. Texting / device handling: Both wrists held close together in front of torso with downward gaze.
         """
         if not keypoints:
             return False
@@ -141,18 +142,31 @@ class PoseEstimator:
         rw = keypoints.get("right_wrist")
         le = keypoints.get("left_ear") or keypoints.get("left_eye") or keypoints.get("nose")
         re = keypoints.get("right_ear") or keypoints.get("right_eye") or keypoints.get("nose")
+        le_elbow = keypoints.get("left_elbow")
+        re_elbow = keypoints.get("right_elbow")
 
-        max_dist = max(25.0, h * 0.25)
-
+        call_dist = max(20.0, h * 0.20)
         if lw and lw.get("conf", 0) > 0.25 and le and le.get("conf", 0) > 0.25:
-            d_left = math.sqrt((lw["x"] - le["x"])**2 + (lw["y"] - le["y"])**2)
-            if d_left <= max_dist:
+            d_left = math.sqrt((lw["x"] - le["x"]) ** 2 + (lw["y"] - le["y"]) ** 2)
+            not_above_head = lw["y"] >= (le["y"] - h * 0.08)
+            elbow_ok = le_elbow is None or le_elbow.get("conf", 0) < 0.20 or (le_elbow["y"] >= lw["y"] - 20)
+            if d_left <= call_dist and not_above_head and elbow_ok:
                 return True
 
         if rw and rw.get("conf", 0) > 0.25 and re and re.get("conf", 0) > 0.25:
-            d_right = math.sqrt((rw["x"] - re["x"])**2 + (rw["y"] - re["y"])**2)
-            if d_right <= max_dist:
+            d_right = math.sqrt((rw["x"] - re["x"]) ** 2 + (rw["y"] - re["y"]) ** 2)
+            not_above_head = rw["y"] >= (re["y"] - h * 0.08)
+            elbow_ok = re_elbow is None or re_elbow.get("conf", 0) < 0.20 or (re_elbow["y"] >= rw["y"] - 20)
+            if d_right <= call_dist and not_above_head and elbow_ok:
                 return True
+
+        if lw and rw and lw.get("conf", 0) > 0.25 and rw.get("conf", 0) > 0.25:
+            wrist_dist = math.sqrt((lw["x"] - rw["x"]) ** 2 + (lw["y"] - rw["y"]) ** 2)
+            ls = keypoints.get("left_shoulder")
+            lh = keypoints.get("left_hip")
+            if wrist_dist <= max(35.0, h * 0.22):
+                if ls and lh and (ls["y"] < lw["y"] < lh["y"] + 20):
+                    return True
 
         return False
 

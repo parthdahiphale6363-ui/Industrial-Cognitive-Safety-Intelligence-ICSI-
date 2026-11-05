@@ -51,6 +51,8 @@ class TemporalWorkerState:
         self.max_history_seconds: float = 45.0
         self.last_event_time: float = 0.0
         self.current_event: Optional[Dict[str, Any]] = None
+        self.has_fallen: bool = False
+        self.fall_time: Optional[float] = None
 
     def add_snapshot(self, snapshot: WorkerFrameSnapshot):
         """Append frame snapshot and prune old history."""
@@ -71,7 +73,12 @@ class TemporalWorkerState:
         # ── 1. FALL / COLLAPSE DETECTION ─────────────────────────────────────
         fall_event = self._evaluate_fall(current)
         if fall_event:
+            self.has_fallen = True
+            self.fall_time = current.timestamp
             events.append(fall_event)
+        elif self.has_fallen and current.torso_angle < 35.0 and current.aspect_ratio < 0.95:
+            self.has_fallen = False
+            self.fall_time = None
 
         # ── 2. LYING / COLLAPSE DETECTION ────────────────────────────────────
         lying_event = self._evaluate_lying(current)
@@ -79,7 +86,7 @@ class TemporalWorkerState:
             events.append(lying_event)
 
         # ── 3. PROLONGED IMMOBILITY DETECTION ─────────────────────────────────
-        immobility_event = self._evaluate_immobility(current, is_post_fall=bool(fall_event))
+        immobility_event = self._evaluate_immobility(current, is_post_fall=self.has_fallen)
         if immobility_event and not fall_event:
             events.append(immobility_event)
 
@@ -214,9 +221,23 @@ class TemporalWorkerState:
         if len(samples) < 3:
             return None
 
-        # Check for head tilt > 30° combined with low movement
-        head_tilt_count = sum(1 for s in samples if s.head_tilt > 30.0 or s.torso_angle > 30.0)
-        drift = math.sqrt((max(s.cx for s in samples) - min(s.cx for s in samples)) ** 2 + (max(s.cy for s in samples) - min(s.cy for s in samples)) ** 2)
+        # Check for head tilt > 28° combined with low movement
+        head_tilt_count = sum(1 for s in samples if s.head_tilt > 28.0 or s.torso_angle > 28.0)
+        dx_span = max(s.cx for s in samples) - min(s.cx for s in samples)
+        dy_span = max(s.cy for s in samples) - min(s.cy for s in samples)
+        drift = math.hypot(dx_span, dy_span)
+
+        # Distinguish manual task from sleep: check if wrists have active movement
+        wrist_pts = [
+            p for s in samples
+            for p in (s.keypoints.get("left_wrist"), s.keypoints.get("right_wrist"))
+            if isinstance(p, dict) and p.get("conf", 0) > 0.35
+        ]
+        if len(wrist_pts) >= 4:
+            wx_span = max(p["x"] for p in wrist_pts) - min(p["x"] for p in wrist_pts)
+            wy_span = max(p["y"] for p in wrist_pts) - min(p["y"] for p in wrist_pts)
+            if math.hypot(wx_span, wy_span) > 45.0:
+                return None  # Active hand movement indicates work, not sleep
 
         if head_tilt_count >= len(samples) * 0.60 and drift < 30.0:
             return {

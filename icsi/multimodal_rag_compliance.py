@@ -1,6 +1,10 @@
 import os
 from typing import List, Dict, Any
-from langchain_community.vectorstores import FAISS
+try:
+    from langchain_community.vectorstores import FAISS
+except Exception as e:
+    print(f"Warning: FAISS import failed: {e}")
+    FAISS = None
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_core.documents import Document
 
@@ -12,12 +16,20 @@ class MultimodalRAGCompliance:
     def __init__(self):
         # Using a small, fast local embedding model running on CPU
         print("Initializing local HuggingFace embeddings (all-MiniLM-L6-v2)...")
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name="all-MiniLM-L6-v2",
-            model_kwargs={'device': 'cpu'}
-        )
+        try:
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name="all-MiniLM-L6-v2",
+                model_kwargs={'device': 'cpu'}
+            )
+        except Exception as e:
+            print(f"Warning: Failed to initialize HuggingFaceEmbeddings: {e}")
+            self.embeddings = None
         self.vector_store = None
-        self._initialize_vector_db()
+        # Only attempt to build the vector DB if embeddings were created successfully
+        if self.embeddings is not None:
+            self._initialize_vector_db()
+        else:
+            print("Skipping FAISS vector store initialization due to missing embeddings.")
 
     def _initialize_vector_db(self):
         """
