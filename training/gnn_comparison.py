@@ -1,6 +1,7 @@
 import argparse
 import json
 
+
 def load_dataset(json_path: str):
     """
     Loads a dataset of synthetic SceneFrames.
@@ -35,19 +36,19 @@ if __name__ == "__main__":
     parser.add_argument("--dataset", required=True, help="Path to synthetic scene_frames.json")
     parser.add_argument("--gnn-model", default=None, help="Path to fine-tuned PyG model (deferred)")
     args = parser.parse_args()
-    
+
     print("=== GNN vs Baseline Comparison ===")
     try:
         data = load_dataset(args.dataset)
         print(f"Loaded {len(data)} scene frames.")
-        
+
         base_acc = evaluate_baseline(data)
         gnn_acc = evaluate_gnn(data, args.gnn_model)
-        
+
         print("\nResults:")
         print(f"Baseline Accuracy: {base_acc*100:.1f}%")
         print(f"GNN Accuracy:      {gnn_acc*100:.1f}%")
-        
+
         print("\nNote: Real GNN training requires PyTorch Geometric and real-world near-miss data,")
         print("which is deferred to a future phase.")
     except Exception as e:

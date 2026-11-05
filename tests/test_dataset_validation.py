@@ -1,11 +1,13 @@
-import pytest
 import os
 import sys
+
+import pytest
 import yaml
 
 # Ensure the training module is on the import path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "training"))
 from validate_dataset import validate_dataset
+
 
 # Helper to write a dummy image file with unique content
 def _write_image(path: str, content: bytes):
