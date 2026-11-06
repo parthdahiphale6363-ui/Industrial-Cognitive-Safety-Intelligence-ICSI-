@@ -216,3 +216,4 @@ def get_queue_worker() -> VerificationQueueWorker:
         _QUEUE_WORKER = VerificationQueueWorker()
         _QUEUE_WORKER.start()
     return _QUEUE_WORKER
+

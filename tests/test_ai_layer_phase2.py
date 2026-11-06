@@ -209,3 +209,4 @@ def test_metrics_sample_data():
         assert metrics["recall"] == 1.0
         # False alarm reduction: TN / (FP + TN) = 1 / (1 + 1) = 50.0%
         assert metrics["false_alarm_reduction_pct"] == 50.0
+

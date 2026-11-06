@@ -96,3 +96,4 @@ def anonymize_worker_image(
     except Exception as e:
         logger.warning(f"Privacy anonymization failed: {e}")
         return None
+

@@ -203,3 +203,4 @@ def get_vision_provider(provider_name: Optional[str] = None) -> VisionProvider:
     elif name == "ollama":
         return OllamaProvider()
     return NoneProvider()
+

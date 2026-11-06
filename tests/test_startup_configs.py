@@ -56,3 +56,4 @@ def test_config_4_ai_groq_no_key_degrades(monkeypatch):
     res = verify_incident({"incident_id": "INC-03", "type": "FALL", "severity_level": 3}, provider=p)
     assert res["verdict"] == "uncertain"
     assert "GROQ_API_KEY not configured" in res["reason"]
+
