@@ -134,3 +134,14 @@ def get_incidents_review(
     items = store.get_needs_review(limit=limit)
     return {"status": "SUCCESS", "count": len(items), "items": items}
 
+
+@router.get("/api/ai-layer/metrics")
+def get_ai_metrics(x_admin_token: Optional[str] = Header(None)):
+    """
+    Get AI verification metrics.
+    Requires X-Admin-Token.
+    """
+    verify_admin(x_admin_token)
+    from icsi.ai_layer.metrics import compute_metrics
+    return compute_metrics()
+

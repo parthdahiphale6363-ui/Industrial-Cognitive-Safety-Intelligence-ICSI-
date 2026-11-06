@@ -16,6 +16,11 @@ def is_narration_enabled() -> bool:
     return os.environ.get("ICSI_NARRATION_ENABLED", "").strip().lower() in ("true", "1", "yes")
 
 
+def is_ai_layer_enabled() -> bool:
+    """Return True if the ICSI_AI_LAYER_ENABLED flag is active."""
+    return os.environ.get("ICSI_AI_LAYER_ENABLED", "").strip().lower() in ("true", "1", "yes")
+
+
 def apply_narration_hooks(
     processed_workers: List[Dict[str, Any]],
     active_emergencies: List[Dict[str, Any]],
@@ -27,7 +32,7 @@ def apply_narration_hooks(
     Attach narration to incidents and activity_label to workers.
     Mutates dicts by adding new optional keys ONLY. Never deletes or alters existing keys.
     """
-    if not is_narration_enabled():
+    if not is_narration_enabled() and not is_ai_layer_enabled():
         return
 
     try:
@@ -68,6 +73,15 @@ def apply_narration_hooks(
                     inc["narration"] = narration
                     if inc_id:
                         cache_incident(inc_id, inc)
+                        if is_ai_layer_enabled():
+                            from icsi.ai_layer.queue_worker import get_queue_worker
+                            ai_res = get_queue_worker().get_result(inc_id)
+                            if ai_res:
+                                inc["ai_verdict"] = ai_res.get("verdict")
+                                inc["ai_description"] = ai_res.get("reason")
+                                inc["ai_model"] = ai_res.get("model")
+                            else:
+                                get_queue_worker().enqueue(inc)
                 except Exception as e:
                     logger.warning(f"Failed to build narration for incident: {e}")
 
