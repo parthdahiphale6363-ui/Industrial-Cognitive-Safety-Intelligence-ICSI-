@@ -2534,7 +2534,7 @@ navigateTo = function (pageId, title) {
 // ===========================
 // ZERO ACCIDENTS COUNTER
 // ===========================
-let accidentFreeDays = 127;
+let accidentFreeDays = 0;
 document.addEventListener('DOMContentLoaded', () => {
   const el = document.getElementById('za-days');
   if (el) el.textContent = accidentFreeDays;
@@ -3376,7 +3376,7 @@ window.addEventListener('DOMContentLoaded', () => {
     });
     // Set accident-free days counter
     const el = document.getElementById('za-days');
-    if (el) el.textContent = '127';
+    if (el) el.textContent = '0';
   }, 500);
 });
 
