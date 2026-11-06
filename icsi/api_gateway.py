@@ -85,6 +85,11 @@ app.include_router(assistant_router, prefix="/api/v1") # Phase 5: assistant
 app.include_router(investigator_router, prefix="/api/v1/investigator") # Phase 5: investigator
 from icsi.rules.router import rules_router
 app.include_router(rules_router, prefix="/api") # Phase 4: rules
+try:
+    from icsi.narration_routes import router as narration_router
+    app.include_router(narration_router)
+except Exception as err:
+    print(f"NARRATION ROUTER ERROR: {err}")
 
 
 @app.get("/")
@@ -281,6 +286,11 @@ def api_detect_yolo(req: YOLOFrameRequest):
         active_emergencies = inc_results["active_emergencies"]
         safety_alerts = inc_results["safety_alerts"]
         routine_violations = inc_results["routine_violations"]
+        try:
+            from icsi.narration_hooks import apply_narration_hooks
+            apply_narration_hooks(processed_workers, active_emergencies, safety_alerts, routine_violations)
+        except Exception:
+            pass
 
         # ── INNOVATION: Predictive Risk Scoring ───────────────────────────────
         risk_engine_inst = get_risk_engine()

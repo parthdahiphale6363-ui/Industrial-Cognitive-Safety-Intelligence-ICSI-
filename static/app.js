@@ -904,6 +904,9 @@ async function runDetectionLoop() {
                   lastYoloResponse = response;
                   lastYoloTimestamp = Date.now();
                   trackedWorkersCache = response.workers || [];
+                  if (window.ICSIAdmin?.addIncident) {
+                      (response.emergencies || []).concat(response.safety_alerts || []).forEach(window.ICSIAdmin.addIncident);
+                  }
               }
               yoloPending = false;
           }).catch(() => { yoloPending = false; });
@@ -4044,7 +4047,8 @@ function renderTrackedWorker(ctx, worker, rules, animStates, pillBadges, engine)
 
     // 8. Sidebar pill badge
     const badgeClass = worker.compliant ? 'pill-green' : 'pill-red';
-    pillBadges.push(`<span class="pill-badge ${badgeClass}">${workerId} ${(worker.confidence * 100).toFixed(0)}%</span>`);
+    const actLabel = worker.activity_label ? ` [${worker.activity_label}]` : '';
+    pillBadges.push(`<span class="pill-badge ${badgeClass}">${workerId}${actLabel} ${(worker.confidence * 100).toFixed(0)}%</span>`);
 
     return !worker.compliant;
 }
