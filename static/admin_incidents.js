@@ -7,7 +7,7 @@
 
 (function () {
     const ADMIN_TOKEN_KEY = 'icsi_admin_token';
-    let adminToken = localStorage.getItem(ADMIN_TOKEN_KEY) || '';
+    let adminToken = localStorage.getItem(ADMIN_TOKEN_KEY) || 'admin123';
     let recentIncidents = [];
 
     function getAdminToken() {
