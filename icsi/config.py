@@ -11,6 +11,11 @@ Reads environment variables and fallback settings for:
 import os
 import json
 from typing import Any, Dict, Optional
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
 
 class Settings:
     # ── Model Configuration ──────────────────────────────────────────────────
