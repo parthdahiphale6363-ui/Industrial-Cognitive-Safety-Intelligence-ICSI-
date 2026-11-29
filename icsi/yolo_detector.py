@@ -27,7 +27,6 @@ PPE_CLASS_MAP = {
     "Hardhat": "hardhat",
     "Safety Helmet": "hardhat",
     "Protective Helm": "hardhat",   # keremberke/construction-safety
-    "head": "hardhat",
 
     # Safety vests / jackets
     "vest": "vest",

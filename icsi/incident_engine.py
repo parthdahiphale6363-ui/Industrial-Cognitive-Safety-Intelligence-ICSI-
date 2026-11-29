@@ -123,6 +123,7 @@ class IncidentEngine:
                     evidence_notes=b_event.get("evidence_notes", []),
                     ppe_status=worker.get("ppe_status", {}),
                     pose_data=pose_data,
+                    context={"is_post_fall": severity_level == 3 or b_event.get("severity") == "EMERGENCY"},
                 )
 
                 # Deduplicate and alert dispatch

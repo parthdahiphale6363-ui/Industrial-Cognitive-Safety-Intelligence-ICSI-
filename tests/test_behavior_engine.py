@@ -139,6 +139,69 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         self.assertNotIn("PROLONGED_LYING", types)
         self.assertIn("POSSIBLE_SLEEPING", types)
 
+    def test_entering_frame_crouching_or_bending_not_fall(self):
+        # Worker enters frame already bending/crouching in frames 1-3 (no prior upright stance)
+        crouch_pose = {
+            "torso_angle_deg": 55.0,
+            "head_tilt_deg": 10.0,
+            "is_horizontal": False,
+            "has_real_pose": True,
+            "aspect_ratio": 1.10,
+        }
+        all_types = []
+        for idx, bbox in enumerate([
+            [100, 140, 210, 240],
+            [105, 160, 220, 240],
+            [108, 175, 228, 245],
+        ]):
+            evs = self.temporal_engine.process_worker_frame("W-CROUCH", bbox, crouch_pose, timestamp=float(idx) * 0.3)
+            all_types.extend(e["type"] for e in evs)
+        self.assertNotIn("FALL", all_types, "Entering frame crouching/bending must not trigger FALL.")
+
+    def test_sleeping_stationary_hands_apart_not_suppressed(self):
+        # Hands resting 120px apart on desk/lap, neither wrist moving > 45px over time
+        bbox = [100, 80, 320, 340]
+        pose = {
+            "torso_angle_deg": 8.0,
+            "head_tilt_deg": 28.0,
+            "is_horizontal": False,
+            "has_real_pose": True,
+            "upper_body_only": True,
+            "aspect_ratio": 0.85,
+            "keypoints": {
+                "left_wrist": {"x": 140.0, "y": 290.0, "conf": 0.9},
+                "right_wrist": {"x": 260.0, "y": 292.0, "conf": 0.9},
+            },
+        }
+        events = []
+        for t in range(8):
+            events = self.temporal_engine.process_worker_frame("W-DESK-SLEEP", bbox, pose, timestamp=float(t) * 0.5)
+        types = [e["type"] for e in events]
+        self.assertIn("POSSIBLE_SLEEPING", types)
+        self.assertNotIn("FALL", types)
+
+    def test_sitting_reading_looking_down_with_active_hands_not_sleeping(self):
+        # Worker sitting and actively moving right hand (reading/writing) while looking down
+        bbox = [100, 80, 320, 340]
+        events = []
+        for t in range(8):
+            pose = {
+                "torso_angle_deg": 10.0,
+                "head_tilt_deg": 26.0,
+                "is_horizontal": False,
+                "has_real_pose": True,
+                "upper_body_only": True,
+                "aspect_ratio": 0.85,
+                "keypoints": {
+                    "left_wrist": {"x": 140.0, "y": 290.0, "conf": 0.9},
+                    "right_wrist": {"x": 220.0 + (t * 15.0), "y": 280.0, "conf": 0.9},
+                },
+            }
+            events = self.temporal_engine.process_worker_frame("W-READ", bbox, pose, timestamp=float(t) * 0.5)
+        types = [e["type"] for e in events]
+        self.assertNotIn("POSSIBLE_SLEEPING", types)
+        self.assertNotIn("FALL", types)
+
 
 if __name__ == "__main__":
     unittest.main()

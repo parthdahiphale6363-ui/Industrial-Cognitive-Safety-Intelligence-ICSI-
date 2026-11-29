@@ -67,3 +67,49 @@ def test_severity_triage_classification():
     fall_meta = SeverityEngine.classify("FALL")
     assert fall_meta["level"] == 3
     assert fall_meta["code"] == "EMERGENCY"
+
+
+def test_bare_head_not_mapped_to_hardhat():
+    from icsi.yolo_detector import PPE_CLASS_MAP
+    assert "head" not in PPE_CLASS_MAP
+    assert PPE_CLASS_MAP.get("helmet") == "hardhat"
+
+
+def test_cell_phone_propagation_tracker_to_incident():
+    from icsi.tracker import ByteTracker
+    from icsi.incident_engine import IncidentEngine
+
+    tracker = ByteTracker()
+    engine = IncidentEngine()
+    det = {
+        "bbox": [100.0, 50.0, 220.0, 320.0],
+        "confidence": 0.92,
+        "ppe_status": {"hardhat": "compliant"},
+        "missing_ppe": [],
+        "compliant": True,
+        "risk_level": "LOW",
+        "has_cell_phone": True,
+    }
+    res = {}
+    for _ in range(3):
+        tracked = tracker.update([det])
+        assert tracked[0]["has_cell_phone"] is True
+        res = engine.process_frame_workers(None, tracked, zone="Zone A")
+
+    assert any(a.get("type") == "CELL_PHONE_USE" for a in res.get("safety_alerts", []))
+
+
+def test_fire_hazard_severity_is_level_3_emergency():
+    fire_meta = SeverityEngine.classify("FIRE_HAZARD")
+    assert fire_meta["level"] == 3
+    assert fire_meta["code"] == "EMERGENCY"
+
+    inc = SeverityEngine.format_incident("INC-FIRE", "ZONE", "FIRE_HAZARD", timestamp=100.0)
+    assert inc["severity_level"] == 3
+    assert inc["severity"] == "EMERGENCY"
+
+    immob = SeverityEngine.format_incident(
+        "INC-IMM", "W-1", "PROLONGED_IMMOBILITY", timestamp=100.0, context={"is_post_fall": True}
+    )
+    assert immob["severity_level"] == 3
+    assert immob["severity"] == "EMERGENCY"

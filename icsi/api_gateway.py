@@ -140,7 +140,7 @@ class PersonZoneSamples(BaseModel):
 class AnalyzePPERequest(BaseModel):
     persons: List[PersonZoneSamples]
     rules: Dict[str, bool] = Field(default_factory=lambda: {
-        "hardhat": True, "vest": True, "mask": True, "glasses": False
+        "hardhat": True, "vest": True, "mask": True, "glasses": False, "cell_phone": True
     })
     zone: str = "Live Camera"
     history: Dict[str, List[Dict]] = Field(default_factory=dict)
@@ -149,7 +149,7 @@ class AnalyzePPERequest(BaseModel):
 class YOLOFrameRequest(BaseModel):
     image: str  # base64-encoded JPEG/PNG frame
     rules: Dict[str, bool] = Field(default_factory=lambda: {
-        "hardhat": True, "vest": True, "mask": True, "glasses": False
+        "hardhat": True, "vest": True, "mask": True, "glasses": False, "cell_phone": True
     })
     zone: str = "Live Camera"
     frame_id: int = 0

@@ -145,7 +145,7 @@ class TemporalWorkerState:
         # Height dropped rapidly (height ratio < 0.70) or rapid downward displacement
         rapid_drop = drop_speed > (earliest.h * 0.25) or height_ratio < 0.70
 
-        if (was_upright or len(self.history) <= 3) and now_horizontal and rapid_drop:
+        if was_upright and now_horizontal and rapid_drop:
             confidence = min(0.98, max(0.75, 0.60 + (drop_speed / max(earliest.h, 1.0)) * 0.2 + (1.0 - height_ratio) * 0.2))
             return {
                 "type": "FALL",
@@ -241,17 +241,19 @@ class TemporalWorkerState:
         dy_span = max(s.cy for s in samples) - min(s.cy for s in samples)
         drift = math.hypot(dx_span, dy_span)
 
-        # Distinguish manual task from sleep: check if wrists have active movement
-        wrist_pts = [
-            p for s in samples
-            for p in (s.keypoints.get("left_wrist"), s.keypoints.get("right_wrist"))
-            if isinstance(p, dict) and p.get("conf", 0) > 0.35
-        ]
-        if len(wrist_pts) >= 4:
-            wx_span = max(p["x"] for p in wrist_pts) - min(p["x"] for p in wrist_pts)
-            wy_span = max(p["y"] for p in wrist_pts) - min(p["y"] for p in wrist_pts)
-            if math.hypot(wx_span, wy_span) > 45.0:
-                return None  # Active hand movement indicates work, not sleep
+        # Distinguish manual task from sleep: check left and right wrist spans independently
+        for wrist_name in ("left_wrist", "right_wrist"):
+            pts = [
+                s.keypoints.get(wrist_name)
+                for s in samples
+                if isinstance(s.keypoints.get(wrist_name), dict)
+                and s.keypoints[wrist_name].get("conf", 0) > 0.35
+            ]
+            if len(pts) >= 2:
+                wx_span = max(p["x"] for p in pts) - min(p["x"] for p in pts)
+                wy_span = max(p["y"] for p in pts) - min(p["y"] for p in pts)
+                if math.hypot(wx_span, wy_span) > 45.0:
+                    return None  # Active hand movement indicates work, not sleep
 
         if head_tilt_count >= len(samples) * 0.60 and drift < 30.0:
             return {

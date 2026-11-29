@@ -117,6 +117,7 @@ class Track:
         self.missing_ppe = detection.get("missing_ppe", [])
         self.compliant = detection.get("compliant", True)
         self.risk_level = detection.get("risk_level", "LOW")
+        self.has_cell_phone = bool(detection.get("has_cell_phone", False))
 
         # Compliance history for temporal smoothing
         self.compliance_history: List[bool] = [self.compliant]
@@ -157,6 +158,7 @@ class Track:
         self.missing_ppe = detection.get("missing_ppe", self.missing_ppe)
         self.compliant = detection.get("compliant", self.compliant)
         self.risk_level = detection.get("risk_level", self.risk_level)
+        self.has_cell_phone = bool(detection.get("has_cell_phone", False))
 
         # Compliance history
         self.compliance_history.append(self.compliant)
@@ -221,6 +223,7 @@ class Track:
             "compliant": self.compliant,
             "compliance_score": self.get_compliance_score(),
             "risk_level": self.risk_level,
+            "has_cell_phone": self.has_cell_phone,
             "state": self.state,
             "track_age": self.age,
             "hits": self.hits,

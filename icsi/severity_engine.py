@@ -38,6 +38,9 @@ EVENT_SEVERITY_MAP = {
     "COLLAPSE": 3,
     "UNRESPONSIVE_WORKER": 3,
     "DISTRESS_CALL": 3,
+    "FIRE_HAZARD": 3,
+    "FLAME": 3,
+    "SMOKE": 3,
     "EMERGENCY": 3,
 }
 
@@ -80,9 +83,10 @@ class SeverityEngine:
         ppe_status: Dict[str, Any] = None,
         pose_data: Dict[str, Any] = None,
         status: str = "ACTIVE",
+        context: Dict[str, Any] = None,
     ) -> Dict[str, Any]:
         """Format standardized incident payload across all modules."""
-        severity_meta = SeverityEngine.classify(event_type)
+        severity_meta = SeverityEngine.classify(event_type, context=context)
 
         return {
             "incident_id": incident_id,

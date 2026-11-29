@@ -178,6 +178,7 @@ def test_admin_auth_and_feedback_routes(monkeypatch):
 def test_flags_off_no_extra_fields(monkeypatch):
     from icsi.narration_hooks import apply_narration_hooks
     monkeypatch.setenv("ICSI_NARRATION_ENABLED", "false")
+    monkeypatch.setenv("ICSI_AI_LAYER_ENABLED", "false")
     workers = [{"worker_id": "W-001", "compliant": True}]
     emergencies = [{"incident_id": "INC-1", "type": "FALL"}]
     apply_narration_hooks(workers, emergencies, [], [])
