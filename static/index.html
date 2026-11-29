@@ -1343,7 +1343,6 @@
     </div>
 
     <script src="/static/app.js?v=3"></script>
-    <script src="/static/admin_incidents.js"></script>
 
     <!-- URGENT EMERGENCY MODAL (Phase 13 & 14) -->
     <div id="urgent-emergency-modal" class="urgent-modal-overlay hidden">
@@ -1375,30 +1374,6 @@
         </div>
     </div>
 
-    <!-- Admin Incidents Panel (Phase 1) -->
-    <div id="admin-incidents-panel" style="position:fixed; bottom:20px; right:20px; width:340px; max-height:480px; background:rgba(18,24,38,0.96); border:1px solid var(--border); border-radius:10px; z-index:900; overflow:hidden; display:flex; flex-direction:column;">
-        <div style="padding:10px 14px; background:rgba(255,255,255,0.05); border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
-            <div style="font-weight:600; font-size:12px; color:var(--text);">🛡️ Admin Incidents</div>
-        </div>
-        <div id="admin-token-input-section" style="padding:14px;">
-            <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">Enter Admin Token:</div>
-            <div style="display:flex; gap:6px;">
-                <input id="admin-token-input" type="password" placeholder="Admin Token" value="admin123" style="flex:1; background:rgba(0,0,0,0.3); border:1px solid var(--border); color:#fff; border-radius:4px; padding:6px 8px; font-size:11px;">
-                <button id="admin-token-submit-btn" class="btn btn-sm btn-primary" style="padding:6px 12px; font-size:11px;">Login</button>
-            </div>
-        </div>
-        <div id="admin-incidents-content" style="display:none; padding:12px; overflow-y:auto; flex:1;">
-            <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
-                <span style="font-size:11px; color:var(--text-muted); font-weight:600;">INCIDENTS</span>
-                <button id="admin-token-clear-btn" style="background:transparent; border:none; color:var(--text-muted); font-size:10px; cursor:pointer;">Logout</button>
-            </div>
-            <div id="admin-live-incidents-list"></div>
-            <div style="margin-top:10px; border-top:1px solid var(--border); padding-top:8px;">
-                <div style="font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:6px;">NEEDS REVIEW</div>
-                <div id="admin-review-list"></div>
-            </div>
-        </div>
-    </div>
 </body>
 
 </html>
