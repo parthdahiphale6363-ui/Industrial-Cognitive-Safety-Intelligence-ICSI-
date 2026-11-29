@@ -104,6 +104,41 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         inc = SeverityEngine.format_incident("INC-999", "W-009", "FALL", timestamp=200.0)
         self.assertNotIn("injury detected", inc.get("description", "").lower())
 
+    def test_closeup_seated_sleeping_not_flagged_as_fall(self):
+        # Upper-body close-up (wide bbox, hips off-screen with conf=0.0, head tilted sideways)
+        bbox = [100, 80, 480, 340]  # width=380, height=260 -> aspect_ratio=1.46
+        keypoints = {
+            "nose": {"x": 270.0, "y": 185.0, "conf": 0.92},
+            "left_eye": {"x": 255.0, "y": 158.0, "conf": 0.90},
+            "right_eye": {"x": 300.0, "y": 175.0, "conf": 0.90},
+            "left_shoulder": {"x": 200.0, "y": 270.0, "conf": 0.91},
+            "right_shoulder": {"x": 360.0, "y": 275.0, "conf": 0.91},
+            # Off-screen hips reported at crop origin with conf=0.0
+            "left_hip": {"x": 62.0, "y": 54.0, "conf": 0.0},
+            "right_hip": {"x": 62.0, "y": 54.0, "conf": 0.0},
+        }
+        _, _, torso_angle, head_tilt = self.pose_estimator._analyze_posture(keypoints, *bbox)
+        self.assertLess(torso_angle, 15.0, "Upright shoulders with missing hips must not yield large torso angle.")
+        self.assertGreater(head_tilt, 20.0, "Tilted sleeping head must yield head_tilt > 20°.")
+
+        pose = {
+            "keypoints": keypoints,
+            "torso_angle_deg": torso_angle,
+            "head_tilt_deg": head_tilt,
+            "is_horizontal": False,
+            "has_real_pose": True,
+            "upper_body_only": True,
+            "aspect_ratio": 1.46,
+        }
+        events = []
+        for t in range(10):
+            events = self.temporal_engine.process_worker_frame("W-SLEEP", bbox, pose, timestamp=float(t) * 0.5)
+
+        types = [e["type"] for e in events]
+        self.assertNotIn("FALL", types)
+        self.assertNotIn("PROLONGED_LYING", types)
+        self.assertIn("POSSIBLE_SLEEPING", types)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,8 @@ class WorkerFrameSnapshot:
         self.torso_angle = pose_data.get("torso_angle_deg", 0.0)
         self.head_tilt = pose_data.get("head_tilt_deg", 0.0)
         self.is_horizontal = pose_data.get("is_horizontal", False)
+        self.has_real_pose = bool(pose_data.get("has_real_pose", False))
+        self.upper_body_only = bool(pose_data.get("upper_body_only", False))
         self.is_phone_gesture = pose_data.get("is_phone_gesture", False)
         self.has_cell_phone = pose_data.get("has_cell_phone", False)
         self.keypoints = pose_data.get("keypoints", {})
@@ -107,6 +109,15 @@ class TemporalWorkerState:
 
         return events
 
+    @staticmethod
+    def _is_horizontal_snapshot(s: WorkerFrameSnapshot) -> bool:
+        """Determine horizontal body orientation without misclassifying close-up upper-body framing."""
+        if s.upper_body_only:
+            return s.torso_angle > 50.0
+        if s.has_real_pose:
+            return s.torso_angle > 50.0 or (s.aspect_ratio > 1.35 and s.torso_angle > 35.0)
+        return s.torso_angle > 50.0 or s.aspect_ratio > 1.25
+
     def _evaluate_fall(self, current: WorkerFrameSnapshot) -> Optional[Dict[str, Any]]:
         """
         Multi-signal Fall Pipeline:
@@ -115,13 +126,16 @@ class TemporalWorkerState:
         3. Transition to horizontal posture or severe aspect ratio shift
         4. Sustained horizontal posture near ground level
         """
+        if current.upper_body_only and current.torso_angle < 50.0:
+            return None
+
         recent = [s for s in self.history if current.timestamp - s.timestamp <= 3.5]
         if len(recent) < 2:
             return None
 
         earliest = recent[0]
-        was_upright = (earliest.torso_angle < 45.0) and (earliest.aspect_ratio < 1.15)
-        now_horizontal = (current.torso_angle > 50.0) or (current.aspect_ratio > 1.20)
+        was_upright = (earliest.torso_angle < 45.0) and (earliest.aspect_ratio < 1.15 or earliest.upper_body_only)
+        now_horizontal = self._is_horizontal_snapshot(current)
 
         # Vertical drop speed (pixels per second)
         delta_t = max(0.1, current.timestamp - earliest.timestamp)
@@ -154,10 +168,10 @@ class TemporalWorkerState:
 
     def _evaluate_lying(self, current: WorkerFrameSnapshot) -> Optional[Dict[str, Any]]:
         """Evaluate prolonged horizontal lying on ground vs sudden collapse."""
-        lying_samples = [s for s in self.history if current.timestamp - s.timestamp <= 4.0 and (s.torso_angle > 50.0 or s.aspect_ratio > 1.20)]
+        lying_samples = [s for s in self.history if current.timestamp - s.timestamp <= 4.0 and self._is_horizontal_snapshot(s)]
         duration = len(lying_samples) * 0.3  # estimated sample interval
 
-        if len(lying_samples) >= 3 and (current.torso_angle > 50.0 or current.aspect_ratio > 1.20):
+        if len(lying_samples) >= 3 and self._is_horizontal_snapshot(current):
             return {
                 "type": "PROLONGED_LYING",
                 "severity": "SAFETY_ALERT",
@@ -221,8 +235,8 @@ class TemporalWorkerState:
         if len(samples) < 3:
             return None
 
-        # Check for head tilt > 28° combined with low movement
-        head_tilt_count = sum(1 for s in samples if s.head_tilt > 28.0 or s.torso_angle > 28.0)
+        # Check for head tilt > 20° combined with low movement
+        head_tilt_count = sum(1 for s in samples if s.head_tilt > 20.0 or s.torso_angle > 28.0)
         dx_span = max(s.cx for s in samples) - min(s.cx for s in samples)
         dy_span = max(s.cy for s in samples) - min(s.cy for s in samples)
         drift = math.hypot(dx_span, dy_span)

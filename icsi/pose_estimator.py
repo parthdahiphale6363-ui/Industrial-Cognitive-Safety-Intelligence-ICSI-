@@ -106,12 +106,24 @@ class PoseEstimator:
         if not keypoints or len(keypoints) < 5:
             keypoints = self._generate_geometric_keypoints(x1, y1, x2, y2)
 
+        # Detect upper-body-only close-up / seated framing (shoulders/head visible, hips/knees off-screen)
+        def _kp_ok(name: str) -> bool:
+            kp = keypoints.get(name)
+            return isinstance(kp, dict) and kp.get("conf", 0.0) >= 0.25
+
+        hips_or_knees_ok = any(_kp_ok(k) for k in ("left_hip", "right_hip", "left_knee", "right_knee"))
+        shoulders_ok = _kp_ok("left_shoulder") or _kp_ok("right_shoulder")
+        upper_body_only = bool(self.model_loaded and has_real_pose and shoulders_ok and not hips_or_knees_ok)
+
         # Compute body orientation angles and phone gesture
         shoulder_center, hip_center, torso_angle, head_tilt = self._analyze_posture(keypoints, x1, y1, x2, y2)
         is_phone_gesture = self._detect_phone_gesture(keypoints, h)
 
-        # Override or refine horizontal flag if aspect ratio > 1.4
-        is_horizontal = torso_angle > 55.0 or aspect_ratio > 1.4
+        # Avoid flagging upright close-up / seated upper-body framing as horizontal due to wide bbox
+        if upper_body_only:
+            is_horizontal = torso_angle > 55.0
+        else:
+            is_horizontal = torso_angle > 55.0 or aspect_ratio > 1.4
 
         return {
             "keypoints": keypoints,
@@ -120,6 +132,7 @@ class PoseEstimator:
             "is_horizontal": bool(is_horizontal),
             "is_phone_gesture": bool(is_phone_gesture),
             "has_real_pose": bool(has_real_pose),
+            "upper_body_only": bool(upper_body_only),
             "real_kp_count": int(real_kp_count),
             "shoulder_center": [float(round(v, 1)) for v in shoulder_center],
             "hip_center": [float(round(v, 1)) for v in hip_center],
@@ -191,29 +204,60 @@ class PoseEstimator:
     def _analyze_posture(
         self, keypoints: Dict[str, Any], x1: float, y1: float, x2: float, y2: float
     ) -> Tuple[List[float], List[float], float, float]:
-        """Compute torso angle (deg) and head tilt (deg) from keypoints."""
-        ls = keypoints.get("left_shoulder", {"x": x1 + (x2-x1)*0.25, "y": y1 + (y2-y1)*0.25})
-        rs = keypoints.get("right_shoulder", {"x": x2 - (x2-x1)*0.25, "y": y1 + (y2-y1)*0.25})
-        lh = keypoints.get("left_hip", {"x": x1 + (x2-x1)*0.20, "y": y1 + (y2-y1)*0.60})
-        rh = keypoints.get("right_hip", {"x": x2 - (x2-x1)*0.20, "y": y1 + (y2-y1)*0.60})
-        nose = keypoints.get("nose", {"x": (x1+x2)/2.0, "y": y1 + (y2-y1)*0.12})
+        """Compute torso angle (deg) and head tilt (deg) from valid keypoints."""
+        def _valid(name: str) -> Optional[Dict[str, Any]]:
+            kp = keypoints.get(name)
+            if isinstance(kp, dict) and kp.get("conf", 0.0) >= 0.25:
+                return kp
+            return None
 
+        ls_v = _valid("left_shoulder")
+        rs_v = _valid("right_shoulder")
+        lh_v = _valid("left_hip")
+        rh_v = _valid("right_hip")
+        nose_v = _valid("nose")
+
+        ls = ls_v or {"x": x1 + (x2 - x1) * 0.25, "y": y1 + (y2 - y1) * 0.25}
+        rs = rs_v or {"x": x2 - (x2 - x1) * 0.25, "y": y1 + (y2 - y1) * 0.25}
         shoulder_center = [(ls["x"] + rs["x"]) / 2.0, (ls["y"] + rs["y"]) / 2.0]
-        hip_center = [(lh["x"] + rh["x"]) / 2.0, (lh["y"] + rh["y"]) / 2.0]
 
-        # Vector from hips to shoulders
-        dx = shoulder_center[0] - hip_center[0]
-        dy = shoulder_center[1] - hip_center[1]
+        if lh_v and rh_v:
+            hip_center = [(lh_v["x"] + rh_v["x"]) / 2.0, (lh_v["y"] + rh_v["y"]) / 2.0]
+            dx = shoulder_center[0] - hip_center[0]
+            dy = shoulder_center[1] - hip_center[1]
+            torso_angle_deg = math.degrees(math.atan2(abs(dx), max(1.0, abs(dy))))
+        elif ls_v and rs_v:
+            # Hips off-screen (close-up/seated): infer torso tilt from shoulder-line slope
+            hip_center = [shoulder_center[0], float(y2)]
+            s_dx = abs(ls_v["x"] - rs_v["x"])
+            s_dy = abs(ls_v["y"] - rs_v["y"])
+            torso_angle_deg = math.degrees(math.atan2(s_dy, max(1.0, s_dx)))
+        else:
+            lh = lh_v or {"x": x1 + (x2 - x1) * 0.20, "y": y1 + (y2 - y1) * 0.60}
+            rh = rh_v or {"x": x2 - (x2 - x1) * 0.20, "y": y1 + (y2 - y1) * 0.60}
+            hip_center = [(lh["x"] + rh["x"]) / 2.0, (lh["y"] + rh["y"]) / 2.0]
+            dx = shoulder_center[0] - hip_center[0]
+            dy = shoulder_center[1] - hip_center[1]
+            torso_angle_deg = math.degrees(math.atan2(abs(dx), max(1.0, abs(dy))))
 
-        # Angle relative to vertical (upwards is dy = -1, dx = 0)
-        # Vertical = 0°, Horizontal = 90°
-        angle_rad = math.atan2(abs(dx), abs(dy))
-        torso_angle_deg = math.degrees(angle_rad)
-
-        # Head tilt angle (vector from shoulder_center to nose relative to vertical)
+        nose = nose_v or {"x": (x1 + x2) / 2.0, "y": y1 + (y2 - y1) * 0.12}
         h_dx = nose["x"] - shoulder_center[0]
         h_dy = nose["y"] - shoulder_center[1]
-        head_tilt_deg = math.degrees(math.atan2(abs(h_dx), abs(h_dy)))
+        head_tilt_deg = math.degrees(math.atan2(abs(h_dx), max(1.0, abs(h_dy))))
+
+        # Also measure eye/ear roll angle for sideways head-tilt sleeping
+        for p1_name, p2_name in (("left_ear", "right_ear"), ("left_eye", "right_eye")):
+            p1, p2 = _valid(p1_name), _valid(p2_name)
+            if p1 and p2:
+                roll_deg = math.degrees(math.atan2(abs(p1["y"] - p2["y"]), max(1.0, abs(p1["x"] - p2["x"]))))
+                head_tilt_deg = max(head_tilt_deg, roll_deg)
+                break
+
+        # Detect forward head-nod (chin dropping close to shoulder line)
+        if nose_v and ls_v and rs_v:
+            shoulder_w = math.hypot(ls_v["x"] - rs_v["x"], ls_v["y"] - rs_v["y"])
+            if shoulder_w > 10.0 and (shoulder_center[1] - nose_v["y"]) < (0.35 * shoulder_w):
+                head_tilt_deg = max(head_tilt_deg, 38.0)
 
         return shoulder_center, hip_center, torso_angle_deg, head_tilt_deg
 
