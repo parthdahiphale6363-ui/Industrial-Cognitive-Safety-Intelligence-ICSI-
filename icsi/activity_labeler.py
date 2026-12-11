@@ -9,7 +9,6 @@ Motion thresholds are relative to the person's bounding-box height (not pixels)
 to be resolution-independent.
 """
 import logging
-import math
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("icsi.activity_labeler")

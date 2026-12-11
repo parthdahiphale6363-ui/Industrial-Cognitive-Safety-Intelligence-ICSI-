@@ -1,5 +1,5 @@
 import asyncio
-from icsi.alert_triage import triage_alert, get_active_alerts, _alert_queue
+from icsi.alert_triage import triage_alert, get_active_alerts
 from unittest.mock import patch
 
 def test_identical_priority_timestamp_tiebreak():

@@ -2,7 +2,6 @@
 tests/test_assistant.py — Integration tests for Groq assistant using a mocked client.
 """
 import pytest
-import json
 from unittest.mock import patch, MagicMock
 
 # Set API key for testing

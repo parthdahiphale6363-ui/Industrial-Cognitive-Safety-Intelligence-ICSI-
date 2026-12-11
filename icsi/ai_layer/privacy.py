@@ -8,7 +8,7 @@ Enforces privacy before any frame is transmitted to external providers (e.g. Gro
 """
 import base64
 import logging
-from typing import Any, List, Optional, Tuple, Union
+from typing import List, Optional, Union
 import numpy as np
 
 logger = logging.getLogger("icsi.ai_layer.privacy")

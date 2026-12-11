@@ -1,7 +1,7 @@
 """
 icsi/investigation/report.py — Aggregates stats into a worker-wise report.
 """
-from typing import Any, Dict, List
+from typing import Any, Dict
 from icsi.events.store import get_event_store
 from icsi.investigation.summarizer import generate_incident_summary
 
@@ -9,7 +9,7 @@ def generate_report(video_id: str, stitching_map: Dict[str, str]) -> Dict[str, A
     store = get_event_store()
     
     # 1. Fetch all events for this video
-    events = store.query_events(video_id=video_id, limit=10000)
+    events = store.query_events(video_id=video_id, limit=None)
     
     # 2. Re-map track IDs in events using stitching_map
     # We do NOT mutate the DB to preserve hashes, we only mutate the report view.
@@ -35,6 +35,7 @@ def generate_report(video_id: str, stitching_map: Dict[str, str]) -> Dict[str, A
                 "highest_risk": "LOW",
                 "violations_count": 0,
                 "violation_types": set(),
+                "ppe_violation_s": 0.0,
             }
         duration = t.last_seen_t - t.first_seen_t
         worker_stats[tid]["time_observed_s"] += duration
@@ -44,6 +45,8 @@ def generate_report(video_id: str, stitching_map: Dict[str, str]) -> Dict[str, A
             if tid in worker_stats:
                 worker_stats[tid]["violations_count"] += 1
                 worker_stats[tid]["violation_types"].add(ev["event_type"])
+                if ev["event_type"] == "PPE_VIOLATION" and ev.get("end_t") is not None:
+                    worker_stats[tid]["ppe_violation_s"] += max(0.0, ev["end_t"] - ev["start_t"])
                 
                 # Upgrade risk
                 risk_levels = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
@@ -55,11 +58,15 @@ def generate_report(video_id: str, stitching_map: Dict[str, str]) -> Dict[str, A
     # Convert sets to list
     for w in worker_stats.values():
         w["violation_types"] = list(w["violation_types"])
-        # Compliance % heuristics: if 0 violations, 100%. If violations, roughly subtract time.
-        # This is a basic estimation since we don't have per-frame compliance stored easily here.
-        base = 100.0 - (w["violations_count"] * 5.0)
-        w["compliance_pct"] = max(0.0, base)
-        w["time_observed_s"] = round(w["time_observed_s"], 1)
+        # PPE compliance = share of observed time without an open PPE violation episode.
+        observed = w["time_observed_s"]
+        violated = min(w.pop("ppe_violation_s"), observed) if observed > 0 else 0.0
+        if observed > 0:
+            w["compliance_pct"] = round(100.0 * (1.0 - violated / observed), 1)
+        else:
+            w["compliance_pct"] = 0.0 if "PPE_VIOLATION" in w["violation_types"] else 100.0
+        w["ppe_violation_s"] = round(violated, 1)
+        w["time_observed_s"] = round(observed, 1)
 
     # 4. Site summary
     total_violations = len(events)

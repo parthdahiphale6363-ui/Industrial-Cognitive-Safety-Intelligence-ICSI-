@@ -98,7 +98,7 @@ def run_smoke_test() -> Dict[str, Any]:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from icsi.api_gateway import app  # noqa: F401
         record("import_api_gateway", True)
-    except Exception as exc:
+    except Exception:
         record("import_api_gateway", False, traceback.format_exc(limit=3))
         return {"passed": False, "checks": results}
 
@@ -112,7 +112,7 @@ def run_smoke_test() -> Dict[str, Any]:
         record("import_detector_tracker", True,
                f"detector.model_loaded={detector.model_loaded}, "
                f"model={detector.model_name}")
-    except Exception as exc:
+    except Exception:
         record("import_detector_tracker", False, traceback.format_exc(limit=3))
         return {"passed": False, "checks": results}
 
@@ -126,7 +126,7 @@ def run_smoke_test() -> Dict[str, Any]:
                f"shape={getattr(image, 'shape', None)}")
         if not ok:
             return {"passed": False, "checks": results}
-    except Exception as exc:
+    except Exception:
         record("decode_frame", False, traceback.format_exc(limit=3))
         return {"passed": False, "checks": results}
 
@@ -140,7 +140,7 @@ def run_smoke_test() -> Dict[str, Any]:
         missing = check_fields(analysis, required_analysis_keys, "analyze_workers")
         record("analyze_workers_shape", len(missing) == 0,
                f"missing={missing} | summary={analysis.get('summary', {})}")
-    except Exception as exc:
+    except Exception:
         record("analyze_workers_shape", False, traceback.format_exc(limit=3))
         return {"passed": False, "checks": results}
 
@@ -151,7 +151,7 @@ def run_smoke_test() -> Dict[str, Any]:
         tracked = tracker.update(analysis["workers"])
         record("tracker_update", isinstance(tracked, list),
                f"type={type(tracked).__name__}, len={len(tracked)}")
-    except Exception as exc:
+    except Exception:
         record("tracker_update", False, traceback.format_exc(limit=3))
 
     # ── Check 6: tracker.get_stats() has required keys ────────────────────────
@@ -161,7 +161,7 @@ def run_smoke_test() -> Dict[str, Any]:
         missing = check_fields(stats, REQUIRED_TRACKER_KEYS, "tracker_stats")
         record("tracker_stats_shape", len(missing) == 0,
                f"missing={missing} | stats={stats}")
-    except Exception as exc:
+    except Exception:
         record("tracker_stats_shape", False, traceback.format_exc(limit=3))
 
     # ── Check 7: summary keys present ────────────────────────────────────────
@@ -171,7 +171,7 @@ def run_smoke_test() -> Dict[str, Any]:
         missing = check_fields(summary, REQUIRED_SUMMARY_KEYS, "summary")
         record("summary_shape", len(missing) == 0,
                f"missing={missing} | summary={summary}")
-    except Exception as exc:
+    except Exception:
         record("summary_shape", False, traceback.format_exc(limit=3))
 
     # ── Check 8: FastAPI app has the expected routes ──────────────────────────
@@ -185,7 +185,7 @@ def run_smoke_test() -> Dict[str, Any]:
         missing_routes = expected_routes - routes
         record("routes_registered", len(missing_routes) == 0,
                f"missing_routes={missing_routes}")
-    except Exception as exc:
+    except Exception:
         record("routes_registered", False, traceback.format_exc(limit=3))
 
     # ── Check 9: violation_store loads cleanly ────────────────────────────────
@@ -197,7 +197,7 @@ def run_smoke_test() -> Dict[str, Any]:
         missing = check_fields(stats_v, required_vstats, "violation_stats")
         record("violation_store", len(missing) == 0,
                f"missing={missing} | stats={stats_v}")
-    except Exception as exc:
+    except Exception:
         record("violation_store", False, traceback.format_exc(limit=3))
 
     # ── Check 10: feature_flags.json loads and all phases present ────────────
@@ -213,15 +213,18 @@ def run_smoke_test() -> Dict[str, Any]:
             (4, "rules"), (5, "investigator"),
         ]]
         missing = [k for k in expected_phase_keys if k not in flags]
-        # All phase flags must be disabled by default
-        not_disabled = [
+        # Every phase must carry an explicit boolean switch.
+        not_boolean = [
             k for k in expected_phase_keys
-            if k in flags and flags[k].get("enabled", True) is not False
+            if k in flags and not isinstance(flags[k].get("enabled"), bool)
         ]
-        ok = len(missing) == 0 and len(not_disabled) == 0
+        # The bundled UI calls the event store and investigation APIs on load.
+        ui_required = ["phase1_events", "phase2_investigation"]
+        ui_disabled = [k for k in ui_required if k in flags and flags[k].get("enabled") is not True]
+        ok = not missing and not not_boolean and not ui_disabled
         record("feature_flags", ok,
-               f"missing={missing}, not_disabled={not_disabled}")
-    except Exception as exc:
+               f"missing={missing}, not_boolean={not_boolean}, ui_required_disabled={ui_disabled}")
+    except Exception:
         record("feature_flags", False, traceback.format_exc(limit=3))
 
     return {"passed": overall_passed, "checks": results}

@@ -1,10 +1,11 @@
-from fastapi import APIRouter, HTTPException, Query, Body
-from typing import Dict, Any, List
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from typing import Dict, Any
 import json
 
 from icsi.rules.dsl import Rule
 from icsi.rules.compiler import RuleCompiler
 from icsi.rules.backtest import Backtester
+from icsi.security import require_admin
 
 rules_router = APIRouter(tags=["Safety Rules"])
 compiler = RuleCompiler()
@@ -30,7 +31,7 @@ def backtest_rule(rule_json: Dict[str, Any] = Body(...), data_type: str = Query(
         
     if data_type == "real":
         # Fallback to incidents_gt.json if exist
-        res = backtester.backtest_real(rule, "incidents_gt.json")
+        res = backtester.backtest_real(rule)
     else:
         # Provide a synthetic dataset
         from icsi.synthetic.generator import TrajectorySimulator, SyntheticEntity
@@ -47,7 +48,7 @@ def backtest_rule(rule_json: Dict[str, Any] = Body(...), data_type: str = Query(
         
     return {"status": "SUCCESS", "stats": res}
 
-@rules_router.post("/rules/activate")
+@rules_router.post("/rules/activate", dependencies=[Depends(require_admin)])
 def activate_rule(
     rule_json: Dict[str, Any] = Body(...), 
     force: bool = False, 
@@ -63,7 +64,7 @@ def activate_rule(
             raise HTTPException(status_code=400, detail="force=True requires an override_reason")
     else:
         # Must run backtest
-        res = backtester.backtest_real(rule, "incidents_gt.json")
+        res = backtester.backtest_real(rule)
         if "error" in res:
             raise HTTPException(status_code=400, detail=f"Backtest failed: {res['error']}")
             

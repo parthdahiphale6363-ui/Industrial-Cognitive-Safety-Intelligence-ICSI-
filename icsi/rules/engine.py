@@ -1,6 +1,6 @@
 import json
-from typing import List, Dict, Any, Tuple
-from icsi.rules.dsl import Rule, LogicalOp, Condition, Relation
+from typing import List, Dict, Any
+from icsi.rules.dsl import Rule, LogicalOp, Condition
 from icsi.scene_graph_builder import SceneGraphBuilder
 
 class RuleEngine:
@@ -25,7 +25,7 @@ class RuleEngine:
                     return True
                 if condition.state == "missing_ppe" and attrs.get("missing_ppe"):
                     return True
-                return False
+                continue  # check the remaining subjects
                 
             # Evaluate relation
             if relation and relation.type == "within_distance":
@@ -86,12 +86,18 @@ class RuleEngine:
             
             graph = self.builder.build(detections, machinery_status)
             
-            # Inject explicit states (like fallen/slumped) into the graph if they exist in entities
+            # Inject per-entity state into the graph: "pose" (standing/fallen/slumped, from the
+            # condition state machine), "state" (synthetic frames carry the pose there) and PPE.
             for e in entities:
+                node_id = e.get("id")
+                if node_id not in graph.nodes:
+                    continue
+                if e.get("pose"):
+                    graph.nodes[node_id]["pose"] = e["pose"]
                 if e.get("state"):
-                    node_id = e.get("id")
-                    if node_id in graph.nodes:
-                        graph.nodes[node_id]["status"] = e.get("state")
+                    graph.nodes[node_id]["status"] = e["state"]
+                if e.get("missing_ppe"):
+                    graph.nodes[node_id]["missing_ppe"] = list(e["missing_ppe"])
                         
             is_true = self.evaluate_logic(rule.logic, graph)
             

@@ -1,6 +1,3 @@
-import pytest
-import os
-import json
 import groq
 from dotenv import load_dotenv
 load_dotenv()
@@ -9,7 +6,7 @@ from fastapi import FastAPI
 from unittest.mock import patch, MagicMock
 
 from icsi.investigator.agent import InvestigatorAgent, Verifier
-from icsi.investigator.tools import query_events, get_scene_at, get_clip
+from icsi.investigator.tools import query_events, get_scene_at
 from icsi.investigator.router import investigator_router
 
 def test_tool_wrappers_format():

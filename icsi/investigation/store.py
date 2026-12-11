@@ -7,7 +7,7 @@ import time
 import uuid
 from typing import Any, Dict, Optional
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from icsi.events.models import Base
@@ -19,10 +19,9 @@ class JobStore:
     def __init__(self, db_url: str = None):
         if db_url is None:
             import os
-            db_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "data", "icsi_events.db"
-            )
+            from icsi.paths import data_path
+            db_path = data_path("icsi_events.db")
+            os.makedirs(os.path.dirname(db_path), exist_ok=True)
             db_url = f"sqlite:///{db_path}"
         self._engine = create_engine(db_url, connect_args={"check_same_thread": False}, echo=False)
         Base.metadata.create_all(self._engine, checkfirst=True)

@@ -52,38 +52,74 @@ def test_engine_correctness_proximity():
     assert len(hits) == 1
     assert hits[0]["timestamp_s"] == 3.0 # Starts at 1.0, hits at 3.0 (2 seconds duration)
 
-def test_backtest_real_fall():
-    rule_json = {
+def _fall_rule():
+    return Rule(**{
         "name": "worker_fall",
         "description": "Worker falls down",
         "severity": "CRITICAL",
         "message": "Fall detected!",
         "min_seconds": 0.0,
-        "logic": {
-            "subject": "worker",
-            "state": "fallen"
-        }
-    }
-    rule = Rule(**rule_json)
-    
-    # Create mock incidents_gt.json
-    gt_path = "test_gt.json"
-    with open(gt_path, "w") as f:
-        json.dump({
-            "clip_1": {"type": "FALL"},
-            "clip_2": {"type": "PPE"},
-            "clip_3": {"type": "FALL"}
-        }, f)
-        
-    backtester = Backtester()
-    res = backtester.backtest_real(rule, gt_path)
-    
-    assert res["true_positives"] == 2
+        "logic": {"subject": "worker", "state": "fallen"},
+    })
+
+
+def _temp_store(tmp_path):
+    from icsi.events.store import EventStore
+    return EventStore(db_url="sqlite:///" + str(tmp_path / "events.db").replace("\\", "/"))
+
+
+def _store_clip(store, filename, poses):
+    """Register an analysed clip with one worker whose pose follows `poses` (one per second)."""
+    from icsi.events.scene_export import build_scene_frame
+    vid = store.create_video({"filename": filename, "fps": 5.0})["id"]
+    states = {"standing": "UPRIGHT", "fallen": "FALL_DETECTED"}
+    for t, pose in enumerate(poses):
+        worker = {"worker_id": "W-001", "bbox": [0, 0, 50, 100], "condition_state": states[pose]}
+        store.ingest_frame(build_scene_frame([worker], float(t), vid, t))
+    return vid
+
+
+def test_backtest_real_scores_stored_frames(tmp_path):
+    store = _temp_store(tmp_path)
+    _store_clip(store, "fall_a.mp4", ["standing", "fallen", "fallen"])
+    _store_clip(store, "1234abcd_fall_b.mp4", ["standing", "standing"])   # upload of fall_b.mp4, missed
+    _store_clip(store, "ppe.mp4", ["standing", "standing"])
+    gt = tmp_path / "gt.json"
+    gt.write_text(json.dumps({"incidents": [
+        {"video_file": "fall_a.mp4", "type": "WORKER_FALL"},
+        {"video_file": "fall_b.mp4", "type": "WORKER_FALL"},
+        {"video_file": "ppe.mp4", "type": "PPE_VIOLATION"},
+        {"video_file": "never_run.mp4", "type": "WORKER_FALL"},
+    ]}))
+
+    res = Backtester(event_store=store).backtest_real(_fall_rule(), str(gt))
+
+    assert res["true_positives"] == 1
+    assert res["false_negatives"] == 1
     assert res["false_positives"] == 0
     assert res["precision"] == 1.0
-    
-    import os
-    os.remove(gt_path)
+    assert res["recall"] == 0.5
+    assert res["clips_not_analysed"] == ["never_run.mp4"]
+    outcomes = {c["clip"]: c["outcome"] for c in res["per_clip"]}
+    assert outcomes == {"fall_a.mp4": "TP", "fall_b.mp4": "FN", "ppe.mp4": "TN"}
+
+
+def test_backtest_real_without_analysed_clips_is_an_error(tmp_path):
+    store = _temp_store(tmp_path)
+    gt = tmp_path / "gt.json"
+    gt.write_text(json.dumps({"incidents": [{"video_file": "x.mp4", "type": "WORKER_FALL"}]}))
+    res = Backtester(event_store=store).backtest_real(_fall_rule(), str(gt))
+    assert "error" in res and "x.mp4" in res["error"]
+
+
+def test_state_rule_checks_every_worker():
+    engine = RuleEngine()
+    frame = {"timestamp_s": 0.0, "entities_json": json.dumps([
+        {"id": "W-001", "class": "person", "pose": "standing"},
+        {"id": "W-002", "class": "person", "pose": "fallen"},
+    ])}
+    assert len(engine.evaluate_timeline(_fall_rule(), [frame])) == 1
+
 
 def test_backtest_synthetic_proximity():
     from icsi.synthetic.generator import TrajectorySimulator, SyntheticEntity
@@ -112,7 +148,7 @@ def test_backtest_synthetic_proximity():
     backtester = Backtester()
     res = backtester.backtest_synthetic(rule, scene_frames)
     
-    assert res["true_positives"] > 0
-    assert res["precision"] == 1.0
+    assert res["hits"] > 0
+    assert res["frames_evaluated"] == len(scene_frames)
 
 

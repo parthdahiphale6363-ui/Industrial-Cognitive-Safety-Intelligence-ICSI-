@@ -1,6 +1,4 @@
-import os
-from typing import Dict, Any, List, Optional
-import json
+from typing import Dict, Any, Optional
 
 from icsi.events.store import get_event_store
 

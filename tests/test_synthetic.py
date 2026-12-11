@@ -1,4 +1,3 @@
-import pytest
 from icsi.synthetic.generator import SyntheticEntity, TrajectorySimulator
 from icsi.synthetic.labeling import label_scenario
 from icsi.synthetic.export import export_to_scene_frames

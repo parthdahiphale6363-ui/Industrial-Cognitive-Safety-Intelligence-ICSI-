@@ -2,7 +2,7 @@
 icsi/investigation/schema.py — Pydantic models for investigation API.
 """
 from pydantic import BaseModel
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 class JobStartRequest(BaseModel):
     video_path: str

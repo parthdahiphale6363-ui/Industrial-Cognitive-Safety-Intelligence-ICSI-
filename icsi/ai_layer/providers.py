@@ -63,7 +63,9 @@ class GroqProvider(VisionProvider):
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
         self.api_key = api_key or os.environ.get("GROQ_API_KEY", "")
-        self.model = model or os.environ.get("ICSI_GROQ_MODEL", "llama-3.2-11b-vision-preview")
+        # ICSI_GROQ_VISION_MODEL (ICSI_GROQ_MODEL kept for older .env files). No default:
+        # Groq retired llama-3.2-11b-vision-preview and lists no replacement vision model.
+        self.model = model or os.environ.get("ICSI_GROQ_VISION_MODEL") or os.environ.get("ICSI_GROQ_MODEL", "")
         self.endpoint = "https://api.groq.com/openai/v1/chat/completions"
 
     def describe(
@@ -81,6 +83,16 @@ class GroqProvider(VisionProvider):
                 "confidence": 0.0,
                 "reason": "GROQ_API_KEY not configured",
                 "model": self.model,
+                "prompt_version": "v1.0",
+            }
+        if not self.model:
+            return {
+                "verdict": "uncertain",
+                "activity": "unknown",
+                "ppe_visible": [],
+                "confidence": 0.0,
+                "reason": "No Groq vision model configured (set ICSI_GROQ_VISION_MODEL)",
+                "model": "",
                 "prompt_version": "v1.0",
             }
 
@@ -143,7 +155,7 @@ class OllamaProvider(VisionProvider):
 
     def __init__(self, host: Optional[str] = None, model: Optional[str] = None):
         self.host = (host or os.environ.get("ICSI_OLLAMA_HOST", "http://localhost:11434")).rstrip("/")
-        self.model = model or os.environ.get("ICSI_OLLAMA_MODEL", "llama3.2-vision")
+        self.model = model or os.environ.get("ICSI_OLLAMA_MODEL", "qwen2.5vl:3b")
 
     def describe(
         self,

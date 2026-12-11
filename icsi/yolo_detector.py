@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from icsi.inference_device import coco_model_name, predict_kwargs
+
 logger = logging.getLogger("icsi.yolo_detector")
 
 # ── PPE class mapping (Roboflow PPE model outputs) ──────────────────────────
@@ -130,6 +132,32 @@ CLASS_CONFIDENCE_THRESHOLDS = {
     "cell_phone": 0.25,
     "person": 0.35,
 }
+
+PHONE_MIN_CONF = 0.40
+
+# COCO secondary model: person boxes supplement the PPE model's Person class.
+COCO_PERSON_CLASS = 0
+COCO_PHONE_CLASS = 67
+COCO_PERSON_MIN_CONF = 0.45
+COCO_PERSON_MERGE_IOU = 0.30
+
+# Rule keys that are wearable PPE. Other rule keys (e.g. "cell_phone") enable extra
+# detectors and must never be treated as a missing PPE item.
+PPE_RULE_TYPES = ("hardhat", "vest", "mask", "glasses")
+PPE_LABELS = {"hardhat": "HardHat", "vest": "SafetyVest", "mask": "FaceMask", "glasses": "SafetyGlasses"}
+
+# A "missing PPE" (negative-class) detection below this confidence is weak evidence: on the
+# bundled test footage true NO-Mask / NO-Hardhat detections have median conf 0.63-0.74,
+# while false ones (e.g. dark cloth masks, red hardhats) sit around 0.27-0.28.
+PPE_STRONG_NEGATIVE_CONF = 0.40
+PPE_WEAK_EVIDENCE_SCALE = 0.5
+# Face masks are small and the model often reads dark cloth masks as "NO-Mask" (on the bundled
+# vest clip 22% of those false detections reach 0.5, while true ones on the mask clip have p10 0.56).
+# For masks only confident negatives count, and weak ones carry no evidence of absence at all:
+# replayed through the tracker this removes ~60% of the false mask frames and keeps true ones.
+PPE_STRONG_NEGATIVE_CONF_BY_ITEM = {"mask": 0.50}
+PPE_WEAK_EVIDENCE_SCALE_BY_ITEM = {"mask": 0.0}
+PPE_HSV_EVIDENCE_SCALE = 0.3
 
 # OSHA standard references for each PPE type
 PPE_OSHA_REFS = {
@@ -342,6 +370,7 @@ class YOLODetector:
                 verbose=False,
                 imgsz=640,       # Optimized fast-path 640 resolution
                 augment=augment, # Test-Time Augmentation (TTA)
+                **predict_kwargs(),
             )
         except Exception as e:
             logger.error(f"YOLO inference failed: {e}")
@@ -424,41 +453,82 @@ class YOLODetector:
 
         return intersection / max(union, 1e-6)
 
-    def _detect_cell_phones(self, image: np.ndarray) -> List[Dict[str, Any]]:
-        """Run secondary detection for cell phone objects using pre-trained COCO model."""
+    def _load_coco_model(self):
+        """Lazily load the COCO model (persons + cell phones). Returns None if unavailable.
+
+        The weights follow icsi.inference_device.coco_model_name(); a missing file is fetched
+        from the Ultralytics releases on first use. If that fails (offline), the bundled
+        yolov8n.pt is used instead.
+        """
         if not hasattr(self, "_coco_model") or self._coco_model is None:
-            coco_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "yolov8n.pt")
-            if os.path.exists(coco_path):
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            self._coco_model = False
+            self.coco_model_name = None
+            names = [coco_model_name()]
+            if names[0] != "yolov8n.pt":
+                names.append("yolov8n.pt")
+            for name in names:
+                path = name if os.path.isabs(name) else os.path.join(root, name)
                 try:
                     from ultralytics import YOLO
-                    self._coco_model = YOLO(coco_path)
+                    self._coco_model = YOLO(path)
+                    self.coco_model_name = os.path.basename(path)
+                    break
                 except Exception as e:
-                    logger.debug(f"COCO model load notice: {e}")
-                    self._coco_model = False
-            else:
-                self._coco_model = False
+                    logger.warning(f"COCO model {name} could not be loaded: {e}")
+        return self._coco_model or None
 
-        if not self._coco_model:
+    def _detect_coco(self, image: np.ndarray, persons: bool, phones: bool) -> List[Dict[str, Any]]:
+        """One COCO pass for the requested classes.
+
+        persons: the PPE model's Person class misses people in unusual poses (sitting or lying
+                 on the floor, bent over); COCO-trained person boxes fill those gaps.
+        phones:  conf PHONE_MIN_CONF; at 0.20-0.35 the COCO "cell phone" class fires on gloved
+                 fists, tool handles and pointing hands in the bundled factory footage.
+        """
+        classes = ([COCO_PERSON_CLASS] if persons else []) + ([COCO_PHONE_CLASS] if phones else [])
+        model = self._load_coco_model() if classes else None
+        if model is None:
             return []
-
+        min_conf = {COCO_PERSON_CLASS: COCO_PERSON_MIN_CONF, COCO_PHONE_CLASS: PHONE_MIN_CONF}
         try:
-            results = self._coco_model(image, classes=[67], conf=0.20, verbose=False, imgsz=640)
-            phones = []
-            for r in results:
-                if r.boxes is not None:
-                    for i in range(len(r.boxes)):
-                        xyxy = r.boxes.xyxy[i].cpu().numpy().tolist()
-                        conf = float(r.boxes.conf[i])
-                        phones.append({
-                            "class": "cell_phone",
-                            "raw_class": "cell phone",
-                            "confidence": round(conf, 4),
-                            "bbox": [round(v, 1) for v in xyxy],
-                        })
-            return phones
+            results = model(image, classes=classes, conf=min(min_conf[c] for c in classes), verbose=False, imgsz=640,
+                            **predict_kwargs())
         except Exception as e:
-            logger.debug(f"Cell phone secondary detection error: {e}")
+            logger.warning(f"COCO secondary detection error: {e}")
             return []
+        out = []
+        for r in results:
+            if r.boxes is None:
+                continue
+            for i in range(len(r.boxes)):
+                cls_id = int(r.boxes.cls[i])
+                conf = float(r.boxes.conf[i])
+                if conf < min_conf.get(cls_id, 1.0):
+                    continue
+                x1, y1, x2, y2 = r.boxes.xyxy[i].cpu().numpy().tolist()
+                is_person = cls_id == COCO_PERSON_CLASS
+                out.append({
+                    "class": "person" if is_person else "cell_phone",
+                    "raw_class": "person" if is_person else "cell phone",
+                    "source": "coco",
+                    "confidence": round(conf, 4),
+                    "bbox": [round(v, 1) for v in (x1, y1, x2, y2)],
+                    "bbox_xywh": [round(v, 1) for v in ((x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1)],
+                })
+        return out
+
+    def _detect_cell_phones(self, image: np.ndarray) -> List[Dict[str, Any]]:
+        """Cell phone objects from the COCO model."""
+        return self._detect_coco(image, persons=False, phones=True)
+
+    def _merge_persons(self, primary: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Add COCO person boxes that do not overlap a PPE-model person (IoU < COCO_PERSON_MERGE_IOU)."""
+        merged = list(primary)
+        for p in sorted(extra, key=lambda d: d["confidence"], reverse=True):
+            if all(self._bbox_iou(p["bbox"], q["bbox"]) < COCO_PERSON_MERGE_IOU for q in merged):
+                merged.append(p)
+        return merged
 
     def analyze_workers(
         self,
@@ -488,12 +558,12 @@ class YOLODetector:
         """
         detections = self.detect_frame(image, apply_clahe=apply_clahe)
 
-        if rules.get("cell_phone"):
-            phone_items = self._detect_cell_phones(image)
-            detections.extend(phone_items)
+        coco = self._detect_coco(image, persons=True, phones=bool(rules.get("cell_phone")))
+        detections.extend(d for d in coco if d["class"] == "cell_phone")
 
-        # Separate persons from PPE items
+        # Separate persons from PPE items; COCO persons only fill gaps the PPE model left.
         persons = [d for d in detections if d["class"] == "person"]
+        persons = self._merge_persons(persons, [d for d in coco if d["class"] == "person"])
         persons = self._filter_duplicate_persons(persons, iou_thresh=0.45)
         ppe_items = [d for d in detections if d["class"] != "person"]
 
@@ -520,87 +590,78 @@ class YOLODetector:
             ppe_status = {}
             missing_ppe = []
 
-            for ppe_type, required in rules.items():
-                if not required:
+            ppe_evidence: Dict[str, Dict[str, Any]] = {}
+            has_ppe_model = self._has_ppe_classes()
+
+            for ppe_type in PPE_RULE_TYPES:
+                if ppe_type not in rules:
+                    continue
+                if not rules[ppe_type]:
                     ppe_status[ppe_type] = {"detected": True, "confidence": 1.0, "required": False}
                     continue
 
-                # Check positive detections (e.g., "hardhat") overlapping this person
-                positive_key = ppe_type
-                negative_key = f"no_{ppe_type}"
-
                 best_positive = None
                 best_negative = None
-
                 for item in ppe_items:
-                    # Check if this item overlaps with the person bbox
-                    ix1, iy1, ix2, iy2 = item["bbox"]
-
                     # Expand person bbox by 15% to catch PPE on the edges (e.g. hardhats on top of heads)
-                    pw_margin = (px2 - px1) * 0.15
-                    ph_margin = (py2 - py1) * 0.15
-                    expanded_person_bbox = [
-                        px1 - pw_margin,
-                        py1 - ph_margin,
-                        px2 + pw_margin,
-                        py2 + ph_margin
-                    ]
-
-                    overlap = self._bbox_overlap_ratio(
-                        [ix1, iy1, ix2, iy2], expanded_person_bbox
-                    )
-                    if overlap < 0.1:
+                    pw_margin = pw * 0.15
+                    ph_margin = ph * 0.15
+                    expanded_person_bbox = [px1 - pw_margin, py1 - ph_margin, px2 + pw_margin, py2 + ph_margin]
+                    if self._bbox_overlap_ratio(item["bbox"], expanded_person_bbox) < 0.1:
                         continue
-
-                    if item["class"] == positive_key:
+                    if item["class"] == ppe_type:
                         if best_positive is None or item["confidence"] > best_positive["confidence"]:
                             best_positive = item
-                    elif item["class"] == negative_key:
+                    elif item["class"] == f"no_{ppe_type}":
                         if best_negative is None or item["confidence"] > best_negative["confidence"]:
                             best_negative = item
 
-                # Determine PPE presence
-                label_map = {"hardhat": "HardHat", "vest": "SafetyVest", "mask": "FaceMask", "glasses": "SafetyGlasses"}
+                label = f"NO-{PPE_LABELS[ppe_type]}"
+                pos_c = best_positive["confidence"] if best_positive else 0.0
+                neg_c = best_negative["confidence"] if best_negative else 0.0
 
-                if best_positive and (not best_negative or best_positive["confidence"] >= best_negative["confidence"]):
-                    # YOLO explicitly detected this PPE item → trust it
-                    ppe_status[ppe_type] = {
-                        "detected": True,
-                        "confidence": best_positive["confidence"],
-                        "required": True,
-                        "source": "yolo",
-                    }
+                # Signed per-frame evidence for temporal smoothing in the tracker:
+                # > 0 means "missing", < 0 means "worn", None means no information this frame.
+                if best_positive and pos_c >= neg_c:
+                    decision, conf, source = "worn", pos_c, "yolo"
+                    evidence = -pos_c
                 elif best_negative:
-                    # YOLO explicitly detected absence of this PPE → violation
-                    ppe_status[ppe_type] = {
-                        "detected": False,
-                        "confidence": best_negative["confidence"],
-                        "required": True,
-                        "source": "yolo",
-                    }
-                    missing_ppe.append(f"NO-{label_map.get(ppe_type, ppe_type)}")
+                    strong = neg_c >= PPE_STRONG_NEGATIVE_CONF_BY_ITEM.get(ppe_type, PPE_STRONG_NEGATIVE_CONF)
+                    weak_scale = PPE_WEAK_EVIDENCE_SCALE_BY_ITEM.get(ppe_type, PPE_WEAK_EVIDENCE_SCALE)
+                    decision, conf, source = ("missing" if strong else "uncertain"), neg_c, "yolo"
+                    evidence = (neg_c if strong else neg_c * weak_scale) - pos_c
                 else:
-                    # YOLO didn't see any PPE class for this item.
-                    # Use HSV color analysis as the decision signal.
-                    # The strict HSV profiles in ppe_analyzer.py are calibrated to:
-                    #   ✅ Detect vivid neon vests, coloured hard hats, blue surgical masks
-                    #   ❌ Reject white shirts, grey suits, skin/hair, regular fabrics
-                    hsv_result = self._hsv_fallback(image, person["bbox"], ppe_type)
-                    ppe_status[ppe_type] = {
-                        "detected": hsv_result["detected"],
-                        "confidence": hsv_result["confidence"] / 100.0,
-                        "required": True,
-                        "source": "hsv_fallback",
-                    }
-                    if not hsv_result["detected"]:
-                        missing_ppe.append(f"NO-{label_map.get(ppe_type, ppe_type)}")
+                    # YOLO saw neither class: HSV colour analysis as a fallback signal.
+                    hsv = self._hsv_fallback(image, person["bbox"], ppe_type)
+                    hsv_c = hsv["confidence"] / 100.0
+                    source = "hsv_fallback"
+                    if hsv["detected"]:
+                        decision, conf, evidence = "worn", hsv_c, -max(hsv_c, 0.3)
+                    elif has_ppe_model:
+                        # A PPE model that sees the person but neither class gives no verdict;
+                        # colour absence alone is weak (dark helmets, cloth masks, lighting).
+                        decision, conf, evidence = "uncertain", hsv_c, 0.5 * PPE_HSV_EVIDENCE_SCALE
+                    else:
+                        decision, conf, evidence = "missing", max(hsv_c, 0.5), 0.5
+
+                detected = decision != "missing"
+                ppe_status[ppe_type] = {
+                    "detected": detected,
+                    "confidence": round(conf, 4),
+                    "required": True,
+                    "source": source,
+                    "decision": decision,
+                }
+                ppe_evidence[ppe_type] = {"label": label, "evidence": round(evidence, 4)}
+                if not detected:
+                    missing_ppe.append(label)
 
             compliant = len(missing_ppe) == 0
 
             # Risk level for PPE non-compliance (Level 1 Routine Violation)
             risk_level = "LOW"
             if missing_ppe:
-                if any(ppe_type in {"hardhat", "vest"} for ppe_type in rules if rules[ppe_type] and not ppe_status.get(ppe_type, {}).get("detected", True)):
+                if any(not ppe_status.get(t, {}).get("detected", True) for t in ("hardhat", "vest")):
                     risk_level = "HIGH"
                 else:
                     risk_level = "MEDIUM"
@@ -616,10 +677,11 @@ class YOLODetector:
                 "confidence": person["confidence"],
                 "ppe_status": ppe_status,
                 "missing_ppe": missing_ppe,
+                "ppe_evidence": ppe_evidence,
                 "compliant": compliant,
                 "has_cell_phone": has_cell_phone,
                 "risk_level": risk_level,
-                "osha_refs": [PPE_OSHA_REFS[t] for t in rules if rules[t] and not ppe_status.get(t, {}).get("detected", True) and t in PPE_OSHA_REFS],
+                "osha_refs": [PPE_OSHA_REFS[t] for t in PPE_RULE_TYPES if not ppe_status.get(t, {}).get("detected", True)],
             })
 
         total = len(workers)
@@ -734,6 +796,18 @@ class YOLODetector:
 
 # ── Module-level singleton ──────────────────────────────────────────────────
 _detector_instance: Optional[YOLODetector] = None
+
+
+def warm_up_detector() -> None:
+    """Run each detection model once so the first camera frame does not pay for GPU start-up."""
+    detector = get_detector()
+    blank = np.zeros((640, 640, 3), dtype=np.uint8)
+    models = [detector.model if detector.model_loaded else None, detector._load_coco_model()]
+    for model in [m for m in models if m is not None]:
+        try:
+            model(blank, verbose=False, imgsz=640, **predict_kwargs())
+        except Exception as e:
+            logger.warning(f"Detector warm-up skipped: {e}")
 
 
 def get_detector() -> YOLODetector:

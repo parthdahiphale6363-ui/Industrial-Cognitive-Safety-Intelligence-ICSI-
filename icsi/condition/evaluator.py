@@ -1,16 +1,14 @@
 """
 icsi/condition/evaluator.py — Evaluates condition monitor on video datasets.
 """
-import asyncio
 import glob
 import logging
 import os
-import time
 
 from icsi.condition.pose import PoseAnalyzer
 from icsi.condition.state_machine import ConditionStateMachine
 from icsi.yolo_detector import get_detector
-from icsi.tracker import get_tracker
+from icsi.tracker import ByteTracker
 
 logger = logging.getLogger("icsi.condition.evaluator")
 
@@ -38,8 +36,7 @@ def evaluate_video(video_path: str, max_fps: float = 10.0) -> dict:
     actual_fps = src_fps / frame_stride
     
     detector = get_detector()
-    tracker = get_tracker()
-    tracker.reset()
+    tracker = ByteTracker()  # own tracker: never disturb live camera tracking
     
     pose_analyzer = PoseAnalyzer()
     state_machine = ConditionStateMachine(fps=actual_fps)

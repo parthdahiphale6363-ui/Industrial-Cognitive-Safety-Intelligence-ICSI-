@@ -14,11 +14,9 @@ Face blur is OFF by default (feature_flags.json phase2_investigation.face_blur_o
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
-import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 logger = logging.getLogger("icsi.events.evidence")
 
@@ -120,10 +118,8 @@ def export_keyframe(
         return None
 
     if output_dir is None:
-        output_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "data", "evidence", event_id,
-        )
+        from icsi.paths import data_path
+        output_dir = data_path("evidence", event_id)
     os.makedirs(output_dir, exist_ok=True)
 
     cap = cv2.VideoCapture(video_path)
@@ -181,10 +177,8 @@ def export_clip(
         return None
 
     if output_dir is None:
-        output_dir = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "data", "evidence", event_id,
-        )
+        from icsi.paths import data_path
+        output_dir = data_path("evidence", event_id)
     os.makedirs(output_dir, exist_ok=True)
 
     clip_start = max(0.0, event_start_t - window_s)

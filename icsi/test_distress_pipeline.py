@@ -1,6 +1,5 @@
 import sys
 import os
-import time
 
 # Ensure imports work when run standalone
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -8,7 +7,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from fastapi.testclient import TestClient
 from icsi.api_gateway import app
 from icsi.groq_service import text_to_speech
-from icsi import alert_triage
 
 client = TestClient(app)
 

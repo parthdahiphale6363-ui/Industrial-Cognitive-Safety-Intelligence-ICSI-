@@ -2,31 +2,42 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
     <title>Data & Privacy - ICSI</title>
-    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
     <style>
-        body { padding: 40px; max-width: 800px; margin: 0 auto; color: #fff; background: #050608; font-family: 'Inter', sans-serif; }
-        h1 { color: #8b5cf6; }
-        .section { background: rgba(255,255,255,0.05); padding: 20px; border-radius: 8px; margin-bottom: 20px; border: 1px solid rgba(255,255,255,0.1); }
-        h2 { color: #f59e0b; font-size: 1.2rem; }
-        p { line-height: 1.6; color: #ccc; }
-        .legal-note { font-size: 0.8rem; color: #ef4444; border-left: 3px solid #ef4444; padding-left: 10px; margin-top: 20px; }
+        body { display: block; padding: 48px 24px; }
+        .doc { max-width: 720px; margin: 0 auto; }
+        .doc h1 { font-size: 24px; font-weight: 600; margin-bottom: 4px; }
+        .doc .lede { color: var(--text-muted); font-size: 13px; margin-bottom: 24px; }
+        .doc .section { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 24px; margin-bottom: 20px; }
+        .doc h2 { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+        .doc p { line-height: 1.65; color: var(--text-secondary); margin-bottom: 12px; font-size: 14px; }
+        .doc p strong { color: var(--text-primary); font-weight: 600; }
+        .doc .legal-note { font-size: 13px; color: var(--text-secondary); border-left: 2px solid var(--danger); padding: 4px 0 4px 12px; margin-top: 16px; line-height: 1.6; }
+        .doc a.back { color: var(--text-secondary); text-decoration: none; font-size: 13px; }
+        .doc a.back:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
     </style>
 </head>
 <body>
-    <h1>Data & Privacy Policy</h1>
-    
-    <div class="section">
-        <h2>Audio Monitoring & Distress Alerting</h2>
-        <p><strong>Raw Audio Retention:</strong> Raw audio chunks (captured in 4-second windows) are streamed to our transcription service and immediately discarded from memory once transcribed. We do not store raw `.wav` or `.mp3` files permanently on our servers.</p>
-        <p><strong>Transcript Retention:</strong> Transcripts are temporarily held in memory for keyword matching and distress classification. Alerts containing transcripts that trigger a distress condition are logged in the active queue and retained for up to 30 days for safety review by authorized personnel.</p>
-        <p><strong>Access Control:</strong> Only users with the "Safety Administrator" or "Plant Manager" role can access the active distress alert logs and historical incident transcripts.</p>
-        
-        <div class="legal-note">
-            <strong>OPERATIONAL REQUIREMENT:</strong> This text is a placeholder pending formal legal review. It is the deployer's responsibility to ensure physical on-floor notification (such as visible signage) and worker briefing regarding audio monitoring before activating this feature in a production environment. The software alone does not guarantee legal compliance.
+    <main class="doc">
+        <h1>Data &amp; privacy policy</h1>
+        <p class="lede">How ICSI handles audio captured for distress detection.</p>
+
+        <div class="section">
+            <h2>Audio monitoring and distress alerts</h2>
+            <p><strong>Raw audio retention.</strong> Raw audio chunks (captured in 4-second windows) are streamed to our transcription service and immediately discarded from memory once transcribed. We do not store raw <code>.wav</code> or <code>.mp3</code> files permanently on our servers.</p>
+            <p><strong>Transcript retention.</strong> Transcripts are temporarily held in memory for keyword matching and distress classification. Alerts containing transcripts that trigger a distress condition are logged in the active queue and retained for up to 30 days for safety review by authorized personnel.</p>
+            <p><strong>Access control.</strong> Only users with the "Safety Administrator" or "Plant Manager" role can access the active distress alert logs and historical incident transcripts.</p>
+
+            <div class="legal-note">
+                <strong>Operational requirement.</strong> This text is a placeholder pending formal legal review. It is the deployer's responsibility to ensure physical on-floor notification (such as visible signage) and worker briefing regarding audio monitoring before activating this feature in a production environment. The software alone does not guarantee legal compliance.
+            </div>
         </div>
-    </div>
-    
-    <a href="index.html" style="color: #3b82f6; text-decoration: none;">&larr; Back to Dashboard</a>
+
+        <a class="back" href="/">&larr; Back to dashboard</a>
+    </main>
 </body>
 </html>

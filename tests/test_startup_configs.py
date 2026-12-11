@@ -2,8 +2,6 @@
 tests/test_startup_configs.py — Checkpoint 2 Configuration Tests.
 Tests the 4 required flag and provider combinations.
 """
-import os
-import pytest
 from icsi.ai_layer.providers import get_vision_provider, GroqProvider, NoneProvider
 from icsi.ai_layer.verifier import verify_incident
 from icsi.narration_hooks import apply_narration_hooks, is_narration_enabled, is_ai_layer_enabled

@@ -6,7 +6,7 @@ Returns a mapping of {original_track_id: stitched_track_id}.
 import json
 import logging
 import math
-from typing import Any, Dict, List, Tuple
+from typing import Dict, List, Tuple
 
 from icsi.events.store import get_event_store
 from icsi.events.models import SceneFrame, Track

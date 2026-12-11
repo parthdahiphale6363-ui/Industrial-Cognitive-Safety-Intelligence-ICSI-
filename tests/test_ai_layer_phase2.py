@@ -5,17 +5,15 @@ Covers mocked providers, schema validation, bad JSON handling, guard behavior,
 circuit breaker open/close, daily cap, Level 3 suppression prevention,
 privacy edge blurring, and metric calculation with empty/sample data.
 """
-import base64
 import os
 import tempfile
 import numpy as np
-import pytest
 
 from icsi.ai_layer.guard import apply_guardrails
 from icsi.ai_layer.metrics import compute_metrics
 from icsi.ai_layer.privacy import anonymize_worker_image
 from icsi.ai_layer.providers import GroqProvider, NoneProvider, VisionProvider
-from icsi.ai_layer.queue_worker import CircuitBreaker, DailyCapTracker, VerificationQueueWorker
+from icsi.ai_layer.queue_worker import CircuitBreaker, DailyCapTracker
 from icsi.ai_layer.verifier import _validate_schema, verify_incident
 from icsi.feedback_store import FeedbackStore
 

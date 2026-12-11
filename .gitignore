@@ -17,3 +17,13 @@ training/fake_data.yaml
 *.mov
 .DS_Store
 Thumbs.db
+# Larger COCO weights fetched on first use (see icsi/inference_device.py)
+yolov8s.pt
+yolov8m.pt
+yolov8l.pt
+yolov8x.pt
+
+# Local environment and training outputs
+.venv/
+runs/
+*.zip

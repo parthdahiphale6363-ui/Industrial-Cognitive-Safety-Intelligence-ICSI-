@@ -1,7 +1,5 @@
 import pandas as pd
-import numpy as np
 import os
-import sqlite3
 
 class DatasetBuilder:
     def __init__(self, db_path="icsi_events.db"):

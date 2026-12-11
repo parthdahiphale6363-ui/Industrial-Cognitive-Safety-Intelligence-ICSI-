@@ -14,7 +14,9 @@ from typing import Any, Dict, Generator, List, Optional
 
 logger = logging.getLogger("icsi.feedback_store")
 
-_DEFAULT_DB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+from icsi.paths import data_dir
+
+_DEFAULT_DB_DIR = data_dir()
 _DEFAULT_DB_PATH = os.path.join(_DEFAULT_DB_DIR, "feedback.db")
 
 VALID_LABELS = {"confirmed", "false_alarm"}

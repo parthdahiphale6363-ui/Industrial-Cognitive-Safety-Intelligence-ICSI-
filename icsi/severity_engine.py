@@ -25,6 +25,7 @@ EVENT_SEVERITY_MAP = {
 
     # ── Level 2: Unsafe Behaviors & Safety Alerts ─────────────────────────────
     "PROLONGED_LYING": 2,
+    "WORKER_DOWN": 2,
     "PROLONGED_IMMOBILITY": 2,
     "POSSIBLE_SLEEPING": 2,
     "ABNORMAL_POSTURE": 2,

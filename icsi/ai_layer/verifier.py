@@ -6,7 +6,6 @@ Enforces strict JSON schema validation, privacy pre-processing, and guard rails.
 Never raises exceptions — always returns graceful fallback.
 """
 import logging
-import os
 from typing import Any, Dict, List, Optional
 from icsi.ai_layer.guard import apply_guardrails
 from icsi.ai_layer.privacy import anonymize_worker_image

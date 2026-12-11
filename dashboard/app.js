@@ -23,13 +23,28 @@ document.addEventListener("DOMContentLoaded", () => {
         btnVideo.disabled = true;
         videoStatus.innerText = "Processing (this may take a while)...";
         
-        fetch(`/api/process_video?path=${encodeURIComponent(path)}`, { method: "POST" })
+        const pollJob = (jobId) => fetch(`/api/investigation/status/${encodeURIComponent(jobId)}`)
             .then(r => r.json())
-            .then(data => {
-                videoStatus.innerText = data.status === "SUCCESS" ? "Processing complete!" : `Error: ${data.detail || 'Failed'}`;
+            .then(job => {
+                if (job.status === "COMPLETED") {
+                    videoStatus.innerText = "Processing complete!";
+                    return;
+                }
+                if (job.status === "FAILED" || !job.status) {
+                    throw new Error(job.error || job.detail || "Processing failed");
+                }
+                videoStatus.innerText = `Processing... ${Math.round((job.progress || 0) * 100)}%`;
+                return new Promise(res => setTimeout(res, 2000)).then(() => pollJob(jobId));
+            });
+
+        fetch(`/api/process_video?path=${encodeURIComponent(path)}`, { method: "POST" })
+            .then(async r => {
+                const data = await r.json();
+                if (!r.ok || !data.job_id) throw new Error(data.detail || "Failed to start processing");
+                return pollJob(data.job_id);
             })
             .catch(err => {
-                videoStatus.innerText = "Request failed.";
+                videoStatus.innerText = `Error: ${err.message}`;
                 console.error(err);
             })
             .finally(() => btnVideo.disabled = false);
@@ -42,7 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
         btnEvents.disabled = true;
         eventList.innerHTML = "<li>Loading...</li>";
         
-        fetch("/api/events/events")
+        fetch("/api/v1/events/events?limit=50")
             .then(r => r.json())
             .then(data => {
                 eventList.innerHTML = "";
@@ -53,7 +68,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
                 events.forEach(ev => {
                     const li = document.createElement("li");
-                    li.innerHTML = `<strong>${ev.event_type}</strong> - ${ev.id}<br><small>${ev.description}</small>`;
+                    const title = document.createElement("strong");
+                    title.textContent = ev.event_type || "EVENT";
+                    const small = document.createElement("small");
+                    small.textContent = ev.description || "";
+                    li.append(title, ` - ${ev.id}`, document.createElement("br"), small);
                     eventList.appendChild(li);
                 });
             })
@@ -78,20 +97,23 @@ document.addEventListener("DOMContentLoaded", () => {
         fetch("/api/rules/compile", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: "DashboardRule", natural_language: ruleText })
+            body: JSON.stringify({ natural_language: ruleText })
         })
         .then(r => r.json())
         .then(compileData => {
-            if (compileData.status !== "SUCCESS") throw new Error("Compilation failed");
+            if (compileData.status !== "SUCCESS" || !compileData.rule_json) {
+                throw new Error(compileData.detail || "Compilation failed");
+            }
             return fetch("/api/rules/backtest", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ rule_id: compileData.rule.id })
+                body: JSON.stringify(compileData.rule_json)
             });
         })
         .then(r => r.json())
         .then(data => {
-            ruleResult.innerText = JSON.stringify(data.metrics || data, null, 2);
+            if (data.status !== "SUCCESS") throw new Error(data.detail || "Backtest failed");
+            ruleResult.innerText = JSON.stringify(data.stats, null, 2);
         })
         .catch(err => {
             ruleResult.innerText = `Error: ${err.message}`;

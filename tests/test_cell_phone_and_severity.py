@@ -1,9 +1,8 @@
 """
 tests/test_cell_phone_and_severity.py — Unit test suite for cell phone gesture detection & severity triage.
 """
-import pytest
 from icsi.pose_estimator import get_pose_estimator
-from icsi.temporal_engine import TemporalEngine, WorkerFrameSnapshot
+from icsi.temporal_engine import TemporalEngine
 from icsi.severity_engine import SeverityEngine
 
 
@@ -22,32 +21,66 @@ def test_phone_gesture_detection():
     
     is_gesture = estimator._detect_phone_gesture(keypoints, h=200.0)
     assert is_gesture is True
+    assert estimator.classify_phone_gesture(keypoints, h=200.0) == "call"
 
 
 def test_temporal_cell_phone_event():
-    """Verify TemporalEngine emits CELL_PHONE_USE event for sustained phone gesture."""
+    """Phone object seen with the worker plus a call gesture -> CELL_PHONE_USE with high confidence."""
     engine = TemporalEngine()
     worker_id = "W-101"
     bbox = [100.0, 50.0, 200.0, 300.0]
-    
+
     pose_phone = {
         "is_phone_gesture": True,
+        "phone_gesture_type": "call",
+        "has_cell_phone": True,
         "torso_angle_deg": 10.0,
         "head_tilt_deg": 5.0,
         "is_horizontal": False,
         "keypoints": {},
     }
-    
-    # Process multiple frames with phone gesture
+
     events = []
     for t in [1.0, 1.3, 1.6, 1.9]:
-        res = engine.process_worker_frame(worker_id, bbox, pose_phone, timestamp=t)
-        events.extend(res)
-        
+        events.extend(engine.process_worker_frame(worker_id, bbox, pose_phone, timestamp=t))
+
     assert any(e["type"] == "CELL_PHONE_USE" for e in events)
     phone_event = next(e for e in events if e["type"] == "CELL_PHONE_USE")
     assert phone_event["severity"] == "SAFETY_ALERT"
     assert phone_event["severity_level"] == 2
+    assert phone_event["confidence"] >= 0.95
+
+
+def test_phone_gesture_alone_is_not_phone_use():
+    """Hand-at-ear or hands-together poses without a phone object (sleeping on arms, two-handed
+    work, adjusting a hardhat) must not raise CELL_PHONE_USE, however long they last."""
+    engine = TemporalEngine()
+    bbox = [100.0, 50.0, 200.0, 300.0]
+    types = set()
+    for kind in ("call", "text"):
+        for i in range(20):  # 6 s
+            pose = {"phone_gesture_type": kind, "is_phone_gesture": True, "torso_angle_deg": 5.0, "keypoints": {}}
+            types.update(e["type"] for e in engine.process_worker_frame(f"W-{kind}", bbox, pose, timestamp=10.0 + i * 0.3))
+    assert "CELL_PHONE_USE" not in types
+
+
+def test_single_frame_phone_detection_is_not_phone_use():
+    engine = TemporalEngine()
+    bbox = [100.0, 50.0, 200.0, 300.0]
+    types = set()
+    for i in range(10):
+        pose = {"has_cell_phone": i == 3, "torso_angle_deg": 5.0, "keypoints": {}}
+        types.update(e["type"] for e in engine.process_worker_frame("W-ONE", bbox, pose, timestamp=1.0 + i * 0.3))
+    assert "CELL_PHONE_USE" not in types
+
+
+def test_phone_object_detected_in_two_frames_is_phone_use():
+    engine = TemporalEngine()
+    bbox = [100.0, 50.0, 200.0, 300.0]
+    pose = {"has_cell_phone": True, "torso_angle_deg": 5.0, "keypoints": {}}
+    engine.process_worker_frame("W-OBJ", bbox, pose, timestamp=1.0)
+    events = engine.process_worker_frame("W-OBJ", bbox, pose, timestamp=1.3)
+    assert any(e["type"] == "CELL_PHONE_USE" for e in events)
 
 
 def test_severity_triage_classification():

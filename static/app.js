@@ -7,8 +7,6 @@ const API = window.location.origin;
 // ================== GLOBAL STATE ====================
 let cocoModel = null;
 let poseModel = null;
-let lastDetectedPersons = [];
-let visionInterval = null;
 let violations = [];
 let workers = [];
 let cameras = [];
@@ -25,7 +23,6 @@ let dlLossHistory = [];
 let dlAccHistory = [];
 let dlPatterns = [];
 let movementPoints = [];
-let videoMovementPoints = [];
 
 // === ADVANCED SAFETY TOOLS STATE ===
 let dangerZonePoints = []; // 4 points defining restricted zone
@@ -39,7 +36,11 @@ let emergencyActive = false;
 let yoloDetectionMode = 'auto'; // 'yolo' | 'coco' | 'auto'
 let yoloAvailable = false;
 let yoloFrameCounter = 0;
-const YOLO_FRAME_INTERVAL = 3; // Send every Nth frame to YOLO backend
+// Live camera: send the next frame as soon as the server has answered the previous one, but no
+// more often than this. Tied to time, not to screen refreshes, so the detection rate does not
+// drop when the page draws slowly (falls need several frames within a second).
+const LIVE_MIN_SEND_MS = 80;
+let lastLiveSendAt = 0;
 let lastYoloResponse = null;
 let lastYoloTimestamp = 0;
 let trackedWorkersCache = []; // Cached tracked workers from last YOLO response
@@ -383,8 +384,14 @@ async function startCamera() {
     document.getElementById('btn-capture-snapshot').style.display = '';
     cameraActive = true;
     updateCameras(1);
+    // A new camera session starts a fresh server stream (tracks, behaviour history, cooldowns).
+    lastYoloResponse = null;
+    lastYoloTimestamp = 0;
+    trackedWorkersCache = [];
+    workerAnimationStates = {};
+    liveCameraStartedAt = Date.now();
+    resetBackendStream(LIVE_STREAM_ID);
     runDetectionLoop();
-    startVisionAnalysisLoop();
     addCameraZoneToDash('Live Camera', 0, 0);
   } catch (e) {
     alert('Camera access denied or unavailable. Please allow camera permissions in your browser.');
@@ -413,8 +420,15 @@ function stopCamera() {
   document.getElementById('btn-capture-snapshot').style.display = 'none';
   setLiveStatus(true);
   updateCameras(0);
-  stopVisionAnalysisLoop();
 }
+
+// Live camera: the YOLO server is the only source of PPE, behaviour and fire verdicts.
+// Its tracker smooths PPE over several frames and its temporal engine confirms falls,
+// sleeping and immobility over time, so a single odd frame never becomes a violation.
+// The in-browser models (COCO-SSD / MoveNet) only draw people while the server is unreachable.
+const LIVE_STREAM_ID = 'live-camera';
+const BACKEND_FRESH_MS = 3000;
+let liveCameraStartedAt = 0;
 
 async function runDetectionLoop() {
   if (!cameraActive) return;
@@ -423,561 +437,214 @@ async function runDetectionLoop() {
   const img = document.getElementById('camera-img');
   const canvas = document.getElementById('camera-canvas');
 
-  let media = video.style.display !== 'none' ? video : img;
-  let mw = media.videoWidth || media.naturalWidth || 640;
-  let mh = media.videoHeight || media.naturalHeight || 480;
-
+  const media = video.style.display !== 'none' ? video : img;
+  const mw = media.videoWidth || media.naturalWidth || 640;
+  const mh = media.videoHeight || media.naturalHeight || 480;
   if (mw > 0 && (canvas.width !== mw || canvas.height !== mh)) {
     canvas.width = mw;
     canvas.height = mh;
   }
 
+  const ready = media.tagName === 'VIDEO' ? (media.readyState >= 2) : (media.naturalWidth > 0);
+  const backendLive = useYolo && lastYoloResponse && (Date.now() - lastYoloTimestamp) < BACKEND_FRESH_MS;
+  // The server has had time to answer and has not (or stopped answering).
+  const backendDown = useYolo && !backendLive
+    && Date.now() - Math.max(lastYoloTimestamp, liveCameraStartedAt) > BACKEND_FRESH_MS;
+
+  // Browser models run only without a working server (preview of people, no verdicts).
   let preds = [];
   let poses = [];
-  let ready = media.tagName === 'VIDEO' ? (media.readyState >= 2) : (media.naturalWidth > 0);
-  if (ready) {
-    const tasks = [];
-    if (cocoModel) tasks.push(cocoModel.detect(media));
-    else tasks.push(Promise.resolve([]));
-    
-    if (poseModel) tasks.push(poseModel.estimatePoses(media));
-    else tasks.push(Promise.resolve([]));
-
+  if (ready && (!useYolo || backendDown)) {
     try {
-        const [cocoRes, poseRes] = await Promise.all(tasks);
-        preds = cocoRes || [];
-        poses = poseRes || [];
-    } catch(e) { 
-        console.warn('Inference error:', e); 
+      const [cocoRes, poseRes] = await Promise.all([
+        cocoModel ? cocoModel.detect(media) : Promise.resolve([]),
+        poseModel ? poseModel.estimatePoses(media) : Promise.resolve([]),
+      ]);
+      preds = cocoRes || [];
+      poses = poseRes || [];
+    } catch (e) {
+      console.warn('Inference error:', e);
     }
   }
 
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // Give main thread a tiny breather to prevent UI freeze, but after clearing the canvas
-  // Actually, breather is better placed at the end of the frame, not here, so we don't delay drawing.
-
-  const sensitivity = parseInt(document.getElementById('sensitivity').value) / 100;
-  const persons = preds.filter(p => p.class === 'person' && p.score >= sensitivity);
-  lastDetectedPersons = persons;
-  const others = preds.filter(p => p.class !== 'person' && p.score >= 0.6);
-
   frameCount++;
   document.getElementById('ls-frames').textContent = frameCount;
-  const isYoloCurrentlyActive = useYolo && trackedWorkersCache.length >= 0 && (Date.now() - lastYoloTimestamp) < 3000;
-  if (!isYoloCurrentlyActive) {
-      document.getElementById('ls-persons').textContent = persons.length;
-  }
 
-  const rules = {
-    hardhat: document.getElementById('rule-hardhat').checked,
-    vest: document.getElementById('rule-vest').checked,
-    mask: document.getElementById('rule-mask').checked,
-    glasses: document.getElementById('rule-glasses').checked,
-  };
-
-  let violCount = 0;
-  let compliantCount = 0;
-  const labelRows = [];
+  const rules = getCurrentRules();
   const pillBadges = [];
-  let allMissingItems = new Set();
-  const avgConf = preds.length > 0 ? (preds.reduce((s, p) => s + p.score, 0) / preds.length * 100).toFixed(1) + '%' : '—';
-  document.getElementById('ls-conf').textContent = avgConf;
+  const activeLabels = new Set();
+  let people = []; // { id, conf, bbox: [x, y, w, h] }
+  let violCount = 0;
 
-  persons.forEach((pred, idx) => {
-    const [bx, by, bw, bh] = pred.bbox;
-    const missing = [];
-    const detected = [];
-
-    // Expand regions to account for COCO-SSD sometimes missing the head, but keep hardhat shallow (12%)
-    const hasHardhat = rules.hardhat ? analyzeZone(video, bx, Math.max(0, by - bh * 0.05), bw, bh * 0.12, 'hardhat') : true;
-    const hasVest = rules.vest ? analyzeZone(video, bx, by + bh * 0.20, bw, bh * 0.65, 'vest') : true;
-    const hasMask = rules.mask ? analyzeZone(video, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.30, 'mask') : true;
-    const hasGlasses = rules.glasses ? analyzeZone(video, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.25, 'glasses') : true;
-
-    if (rules.hardhat) { hasHardhat ? detected.push('Hard Hat') : missing.push('NO-Hardhat'); }
-    if (rules.vest) { hasVest ? detected.push('Safety Vest') : missing.push('NO-Vest'); }
-    if (rules.mask) { hasMask ? detected.push('Face Mask') : missing.push('NO-Mask'); }
-    if (rules.glasses) { hasGlasses ? detected.push('Safety Glasses') : missing.push('NO-Glasses'); }
-
-    missing.forEach(m => allMissingItems.add(m.replace('NO-', '')));
-
-    const hasYoloActive = useYolo && trackedWorkersCache.length > 0 && (Date.now() - lastYoloTimestamp) < 3000;
-    if (!hasYoloActive) {
-      // 1. Draw Outer Person Bounding Box (Green box matching screenshot)
-      ctx.strokeStyle = '#10b981';
+  if (backendLive) {
+    trackedWorkersCache.forEach(worker => {
+      const isViol = renderTrackedWorker(ctx, worker, rules, workerAnimationStates, pillBadges, lastYoloResponse.engine || 'yolo');
+      const badges = worker.risk_badges || [];
+      if (isViol || badges.length > 0) violCount++;
+      (worker.missing_ppe || []).forEach(m => activeLabels.add(m.replace('NO-', 'No ')));
+      badges.forEach(b => activeLabels.add(b.replace(/_/g, ' ')));
+      const [x1, y1, x2, y2] = worker.bbox;
+      people.push({ id: worker.worker_id, conf: worker.confidence, bbox: [x1, y1, x2 - x1, y2 - y1] });
+    });
+    if (lastYoloResponse.fire_hazard?.has_fire) {
+      drawFireHazard(ctx, lastYoloResponse.fire_hazard);
+      activeLabels.add('Fire / Smoke');
+      violCount++;
+    }
+    const trackerEl = document.getElementById('tracker-stats');
+    if (trackerEl) {
+      const stats = lastYoloResponse.tracker_stats || {};
+      trackerEl.textContent = `Tracked: ${stats.confirmed || 0} | IDs: ${stats.total_ids_assigned || 0}`;
+    }
+  } else {
+    const sensitivity = parseInt(document.getElementById('sensitivity').value) / 100;
+    preds.filter(p => p.class === 'person' && p.score >= sensitivity).forEach((p, idx) => {
+      const [bx, by, bw, bh] = p.bbox;
+      ctx.strokeStyle = '#94a3b8';
       ctx.lineWidth = 2;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = '#10b981';
       ctx.strokeRect(bx, by, bw, bh);
-      ctx.shadowBlur = 0;
-
-      // Green Header Tag: Person 80%
-      const pScoreTxt = `Person ${(pred.score * 100).toFixed(0)}%`;
-      ctx.fillStyle = '#10b981';
+      ctx.fillStyle = '#475569';
       ctx.fillRect(bx, by, 90, 20);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 11px Inter';
       ctx.textBaseline = 'top';
-      ctx.fillText(pScoreTxt, bx + 5, by + 4);
-      pillBadges.push(`<span class="pill-badge pill-grey">Person ${(pred.score * 100).toFixed(0)}%</span>`);
-
-      // 2. Draw Sub-boxes for Missing PPE (Matching screenshot red sub-boxes)
-      if (!hasHardhat && rules.hardhat) {
-        // Head region box
-        const hx = bx + bw * 0.1,
-          hy = by,
-          hw = bw * 0.8,
-          hh = bh * 0.32;
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(hx, hy, hw, hh);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(hx, hy, 110, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText('NO-Hardhat 87%', hx + 4, hy + 3);
-        pillBadges.push(`<span class="pill-badge pill-red">NO-Hardhat 87%</span>`);
-      }
-
-      if (!hasMask && rules.mask) {
-        // Face / Mouth region box
-        const fx = bx + bw * 0.22,
-          fy = by + bh * 0.2,
-          fw = bw * 0.56,
-          fh = bh * 0.22;
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(fx, fy, fw, fh);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(fx, fy, 95, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText('NO-Mask 90%', fx + 4, fy + 3);
-        pillBadges.push(`<span class="pill-badge pill-red">NO-Mask 90%</span>`);
-      }
-
-      if (!hasGlasses && rules.glasses) {
-        const gx = bx + bw * 0.2,
-          gy = by + bh * 0.14,
-          gw = bw * 0.6,
-          gh = bh * 0.16;
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(gx, gy, gw, gh);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(gx, gy, 112, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText('NO-Glasses 88%', gx + 4, gy + 3);
-        pillBadges.push(`<span class="pill-badge pill-red">NO-Glasses 88%</span>`);
-      }
-
-      if (!hasVest && rules.vest) {
-        // Torso region box
-        const tx = bx + bw * 0.05,
-          ty = by + bh * 0.35,
-          tw = bw * 0.9,
-          th = bh * 0.42;
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(tx, ty, tw, th);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(tx, ty, 105, 18);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText('NO-SafetyVest 85%', tx + 4, ty + 3);
-        pillBadges.push(`<span class="pill-badge pill-red">NO-Vest 85%</span>`);
-      }
-    }
-
-    // Track movement for idle and fall detection
-    const cx = bx + bw / 2, cy = by + bh / 2;
-    movementPoints.push({ x: cx, y: cy, h: bh, t: Date.now(), idx });
-    if (movementPoints.length > 200) movementPoints.shift();
-
-    // === BEHAVIOR: Lying down / Fall detection ===
-    // If person bbox is significantly wider than tall, they may be fallen or lying down
-    const aspectRatio = bw / bh;
-    if (aspectRatio > 1.6 && bh > 30) {
-      const behavLabel = 'Fallen / Lying Down';
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 3]);
-      ctx.strokeRect(bx, by, bw, bh);
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(bx, by, 135, 18);
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 10px Inter';
-      ctx.fillText('⚠ ' + behavLabel, bx + 4, by + 3);
-      pillBadges.push(`<span class="pill-badge pill-red">⚠ ${behavLabel}</span>`);
-
-      if (!missing.includes('Fallen / Lying Down')) missing.push('Fallen / Lying Down');
-      allMissingItems.add('Fallen / Lying Down');
-    }
-
-    // === BEHAVIOR: Groq Vision AI Deep Learning ===
-    const now = Date.now();
-    activeVisionViolations.forEach(v => {
-      if (now - v.timestamp < 7000) {
-        if (!missing.includes(v.state)) missing.push(v.state);
-        allMissingItems.add(v.state);
-        
-        ctx.strokeStyle = '#c026d3'; 
-        ctx.lineWidth = 3;
-        ctx.setLineDash([5, 5]);
-        ctx.strokeRect(bx - 4, by - 4, bw + 8, bh + 8);
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#c026d3';
-        ctx.fillRect(bx - 4, by - 22, 160, 18);
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText(`🧠 Deep Learning: ${v.state}`, bx, by - 9);
-        pillBadges.push(`<span class="pill-badge" style="background:#c026d3; color:white;">🧠 ${v.state}</span>`);
-      } else {
-        activeVisionViolations.delete(v);
-      }
+      ctx.fillText(`Person ${(p.score * 100).toFixed(0)}%`, bx + 5, by + 4);
+      pillBadges.push(`<span class="pill-badge pill-grey">Person ${(p.score * 100).toFixed(0)}%</span>`);
+      people.push({ id: `P-${idx + 1}`, conf: p.score, bbox: p.bbox });
     });
-
-    if (missing.length > 0 && !hasYoloActive) {
-      violCount++;
-      recordViolation(missing, pred.score, bx, by, bw, bh, media, 'Live Camera');
-    } else compliantCount++;
-
-    labelRows.push({ name: `Worker ${idx + 1}`, conf: pred.score, missing });
-  });
-
-  // === BEHAVIOR: Cell Phone detection ===
-  // COCO-SSD detects "cell phone" as a class — check if it overlaps with any person
-  const phones = preds.filter(p => p.class === 'cell phone' && p.score >= 0.45);
-  phones.forEach(phone => {
-    const [px, py, pw, ph] = phone.bbox;
-    const phoneCx = px + pw / 2, phoneCy = py + ph / 2;
-
-    // Check if phone center is inside any person bbox
-    const ownerPerson = persons.find(p => {
-      const [bx, by, bw, bh] = p.bbox;
-      return phoneCx >= bx && phoneCx <= bx + bw && phoneCy >= by && phoneCy <= by + bh;
-    });
-
-    if (ownerPerson) {
-      // Draw phone violation box
-      ctx.strokeStyle = '#f97316';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 3]);
-      ctx.strokeRect(px, py, pw, ph);
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#f97316';
-      ctx.fillRect(px, py, 120, 18);
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 10px Inter';
-      ctx.fillText('📱 Cell Phone Use', px + 4, py + 3);
-      pillBadges.push(`<span class="pill-badge pill-red">📱 Cell Phone</span>`);
-
-      // Record as behavioral violation
-      recordViolation(['Cell-Phone-Use'], phone.score, px, py, pw, ph, media, 'Live Camera');
-    }
-  });
-
-  // === ADVANCED BEHAVIORS ===
-  if (persons.length > 0) {
-    const now = Date.now();
-    const personCenters = [];
-
-    persons.forEach((pred, idx) => {
-      const [bx, by, bw, bh] = pred.bbox;
-      const cx = bx + bw / 2, cy = by + bh / 2;
-      personCenters.push({ x: cx, y: cy, w: bw, h: bh, pred, idx });
-
-      // --- 1. RESTRICTED ZONE INTRUSION ---
-      if (dangerZonePoints.length === 4) {
-        // Check bottom center (feet) instead of centroid
-        const feetY = by + bh;
-        if (isPointInPolygon([cx, feetY], dangerZonePoints)) {
-          ctx.strokeStyle = '#ef4444';
-          ctx.lineWidth = 3;
-          ctx.strokeRect(bx, by, bw, bh);
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(bx, by, 120, 18);
-          ctx.fillStyle = '#fff';
-          ctx.font = 'bold 10px Inter';
-          ctx.fillText('🚧 ZONE INTRUSION', bx + 4, by + 3);
-          pillBadges.push(`<span class="pill-badge pill-red">🚧 Zone Intrusion</span>`);
-          
-          recordViolation(['Zone-Intrusion'], pred.score, bx, by, bw, bh, media, 'Live Camera');
-          if (!emergencyActive) {
-            triggerEmergencyAlarm();
-            emergencyActive = true;
-            setTimeout(() => emergencyActive = false, 5000);
-          }
-        }
-      }
-
-      // --- 2. IDLE & EMERGENCY STILLNESS ---
-      // Get historical points for this approximate position (within 80px)
-      const history = movementPoints.filter(p =>
-        Math.abs(p.x - cx) < 80 && Math.abs(p.y - cy) < 80
-      );
-
-      const idleHistory = history.filter(p => now - p.t < 12000 && now - p.t > 2000);
-      const unresponsiveHistory = history.filter(p => now - p.t < 30000 && now - p.t > 15000);
-
-      // Check 30s Unresponsive first
-      if (unresponsiveHistory.length > 40) {
-        const maxDrift = Math.max(...unresponsiveHistory.map(p => Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2)));
-        if (maxDrift < 25) {
-          ctx.strokeStyle = '#ef4444';
-          ctx.lineWidth = 3;
-          ctx.setLineDash([4, 4]);
-          ctx.strokeRect(bx, by, bw, bh);
-          ctx.setLineDash([]);
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(bx + bw - 110, by + bh - 18, 110, 18);
-          ctx.fillStyle = '#fff';
-          ctx.font = 'bold 10px Inter';
-          ctx.fillText('🚑 UNRESPONSIVE 30s', bx + bw - 106, by + bh - 15);
-          pillBadges.push(`<span class="pill-badge pill-red">🚑 Unresponsive</span>`);
-          recordViolation(['Unresponsive-Worker'], pred.score, bx, by, bw, bh, media, 'Live Camera');
-        }
-      } 
-      // Fallback to 10s Idle
-      else if (idleHistory.length > 15) {
-        const maxDrift = Math.max(...idleHistory.map(p => Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2)));
-        if (maxDrift < 25) {
-          ctx.strokeStyle = '#eab308';
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([4, 4]);
-          ctx.strokeRect(bx, by, bw, bh);
-          ctx.setLineDash([]);
-          ctx.fillStyle = '#eab308';
-          ctx.fillRect(bx + bw - 80, by + bh - 18, 80, 18);
-          ctx.fillStyle = '#000';
-          ctx.font = 'bold 9px Inter';
-          ctx.fillText('⏸ Idle >10s', bx + bw - 76, by + bh - 15);
-          pillBadges.push(`<span class="pill-badge pill-red">⏸ Idle Worker</span>`);
-        }
-      }
-
-      // --- 3. FALLEN WORKER (SUDDEN DROP) ---
-      // Track height dropping rapidly using location-based history
-      const fallHistory = history.filter(p => now - p.t > 1500 && now - p.t < 3000);
-      const oldH = fallHistory.length > 0 ? fallHistory[0] : null;
-      if (oldH && (oldH.h / bh) > 1.8 && bh > 30) {
-          // Height halved in ~2 seconds
-          ctx.strokeStyle = '#ef4444';
-          ctx.lineWidth = 3;
-          ctx.strokeRect(bx, by, bw, bh);
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(bx, by - 20, 140, 20);
-          ctx.fillStyle = '#fff';
-          ctx.font = 'bold 12px Inter';
-          ctx.fillText('🚑 FALLEN WORKER!', bx + 4, by - 5);
-          pillBadges.push(`<span class="pill-badge pill-red">🚑 Fallen Worker</span>`);
-          recordViolation(['Fallen-Worker'], pred.score, bx, by, bw, bh, media, 'Live Camera');
-      }
-
-    });
-
-    // --- 4. CROWDING / PROXIMITY ---
-    for (let i = 0; i < personCenters.length; i++) {
-      let closeNeighbors = 0;
-      for (let j = 0; j < personCenters.length; j++) {
-        if (i === j) continue;
-        const dx = personCenters[i].x - personCenters[j].x;
-        const dy = personCenters[i].y - personCenters[j].y;
-        if (Math.sqrt(dx * dx + dy * dy) < 100) {
-          closeNeighbors++;
-        }
-      }
-      if (closeNeighbors >= 2) { // 3 or more total
-        const p = personCenters[i];
-        ctx.strokeStyle = '#eab308';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(p.x - p.w/2, p.y - p.h/2, p.w, p.h);
-        ctx.fillStyle = '#eab308';
-        ctx.fillRect(p.x - p.w/2, p.y - p.h/2, 95, 18);
-        ctx.fillStyle = '#000';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText('👥 Crowding Risk', p.x - p.w/2 + 4, p.y - p.h/2 + 3);
-        pillBadges.push(`<span class="pill-badge pill-red">👥 Crowding</span>`);
-        recordViolation(['Crowding-Risk'], 0.9, p.x-p.w/2, p.y-p.h/2, p.w, p.h, media, 'Live Camera');
-      }
-    }
+    poses.forEach(pose => { if (pose.score > 0.3) drawSkeleton(pose.keypoints, ctx); });
+    drawEngineNotice(ctx, canvas, useYolo
+      ? (backendDown ? 'Detection server not responding: PPE & safety checks paused' : 'Connecting to detection server...')
+      : 'Browser preview: PPE & safety checks need the YOLO engine');
   }
 
-  // --- 5. VEHICLE PROXIMITY ---
-  const vehicles = preds.filter(p => ['car', 'truck', 'bus', 'motorcycle'].includes(p.class) && p.score >= 0.5);
-  vehicles.forEach(veh => {
-    const [vx, vy, vw, vh] = veh.bbox;
-    const vcx = vx + vw/2, vcy = vy + vh/2;
-    
-    let dangerWorker = null;
-    persons.forEach(p => {
-      const [px, py, pw, ph] = p.bbox;
-      const pcx = px + pw/2, pcy = py + ph/2;
-      const dist = Math.sqrt((vcx - pcx) ** 2 + (vcy - pcy) ** 2);
-      // Rough proximity check, accounting for sizes
-      if (dist < (vw + pw) / 1.5) {
-        dangerWorker = {px, py, pcx, pcy};
-      }
-    });
-
-    if (dangerWorker) {
+  // Restricted zone drawn by the operator: purely geometric, so it is checked on every frame.
+  if (dangerZonePoints.length === 4) {
+    people.forEach(p => {
+      const [bx, by, bw, bh] = p.bbox;
+      if (!isPointInPolygon([bx + bw / 2, by + bh], dangerZonePoints)) return;
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 3;
-      ctx.strokeRect(vx, vy, vw, vh);
-      
-      // Draw line between worker and vehicle
-      ctx.beginPath();
-      ctx.moveTo(vcx, vcy);
-      ctx.lineTo(dangerWorker.pcx, dangerWorker.pcy);
-      ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 5]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      
+      ctx.strokeRect(bx, by, bw, bh);
       ctx.fillStyle = '#ef4444';
-      ctx.fillRect(vx, vy, 140, 18);
+      ctx.fillRect(bx, by + bh - 18, 120, 18);
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 10px Inter';
-      ctx.fillText('🚛 VEHICLE PROXIMITY', vx + 4, vy + 3);
-      pillBadges.push(`<span class="pill-badge pill-red">🚛 Vehicle Proximity</span>`);
-      
-      recordViolation(['Vehicle-Proximity'], veh.score, vx, vy, vw, vh, media, 'Live Camera');
-    }
-  });
+      ctx.textBaseline = 'top';
+      ctx.fillText('ZONE INTRUSION', bx + 4, by + bh - 15);
+      pillBadges.push(`<span class="pill-badge pill-red">Zone intrusion</span>`);
+      activeLabels.add('Zone Intrusion');
+      violCount++;
+      recordViolation(['Zone-Intrusion'], p.conf, bx, by, bw, bh, media, 'Live Camera', {
+        subject: p.id, key: `ZONE|${p.id}`, details: `${p.id} entered the restricted zone`,
+      });
+      if (!emergencyActive) {
+        triggerEmergencyAlarm();
+        emergencyActive = true;
+        setTimeout(() => emergencyActive = false, 5000);
+      }
+    });
+  }
 
-  // Draw other detections (non-person objects like bottles, chairs etc.)
-  others.forEach(p => {
+  // Positions for the heatmap / movement views.
+  people.forEach(p => {
     const [bx, by, bw, bh] = p.bbox;
-    ctx.strokeStyle = '#f59e0b';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(bx, by, bw, bh);
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = '10px Inter';
-    ctx.textBaseline = 'top';
-    ctx.fillText(`${p.class} ${(p.score * 100).toFixed(0)}%`, bx + 4, by + 3);
-    pillBadges.push(`<span class="pill-badge pill-grey">${p.class}</span>`);
+    movementPoints.push({ x: bx + bw / 2, y: by + bh / 2, h: bh, t: Date.now() });
   });
+  if (movementPoints.length > 200) movementPoints.splice(0, movementPoints.length - 200);
 
-  document.getElementById('ls-violations').textContent = violCount;
-  document.getElementById('ls-compliant').textContent = compliantCount;
+  document.getElementById('ls-persons').textContent = people.length;
+  document.getElementById('ls-violations').textContent = backendLive ? violCount : '—';
+  document.getElementById('ls-compliant').textContent = backendLive ? Math.max(0, people.length - violCount) : '—';
+  document.getElementById('ls-conf').textContent = people.length > 0
+    ? (people.reduce((s, p) => s + p.conf, 0) / people.length * 100).toFixed(1) + '%'
+    : '—';
   setLiveStatus(violCount === 0);
 
-  // Update Bottom-Left Stream Alert Banner (Stop Banner matching screenshot)
   const alertBanner = document.getElementById('cam-alert-banner');
   const alertText = document.getElementById('cam-alert-text');
   const liveStatusTxt = document.getElementById('live-status-txt');
   const liveStatusSub = document.getElementById('live-status-sub');
-
   if (violCount > 0 && alertBanner) {
+    const listStr = Array.from(activeLabels).join(', ');
     alertBanner.classList.remove('hidden');
-    const missingListStr = Array.from(allMissingItems).join(', ');
-    if (alertText) alertText.textContent = `Violation - ${missingListStr}`;
-    if (liveStatusTxt) liveStatusTxt.textContent = `Violation - ${missingListStr}`;
-    if (liveStatusSub) liveStatusSub.textContent = `Missing required PPE items`;
+    if (alertText) alertText.textContent = `Violation - ${listStr}`;
+    if (liveStatusTxt) liveStatusTxt.textContent = `Violation - ${listStr}`;
+    if (liveStatusSub) liveStatusSub.textContent = 'Active safety violations';
   } else if (alertBanner) {
     alertBanner.classList.add('hidden');
   }
 
-  // Draw MoveNet Skeletons and check ergonomics
-  poses.forEach(pose => {
-      if (pose.score > 0.3) {
-          drawSkeleton(pose.keypoints, ctx);
-          checkErgonomics(pose.keypoints, ctx, pillBadges, allMissingItems);
-      }
-  });
-
-  // ─── YOLOv8 Backend Integration (runs alongside COCO-SSD) ───────
+  // Send a frame to the server; its answer is drawn on the following frames.
   yoloFrameCounter++;
-
-  if (useYolo && ready && (yoloFrameCounter % YOLO_FRAME_INTERVAL === 0) && !yoloPending) {
+  if (useYolo && ready && !yoloPending && Date.now() - lastLiveSendAt >= LIVE_MIN_SEND_MS) {
+    const base64 = captureFrameBase64(media);
+    if (base64) {
       yoloPending = true;
-      const base64 = captureFrameBase64(media);
-      if (base64) {
-          // Fire async — don't await to avoid blocking the render loop
-          callYoloBackend(base64, rules, 'Live Camera', yoloFrameCounter).then(response => {
-              if (response && response.status === 'SUCCESS') {
-                  lastYoloResponse = response;
-                  lastYoloTimestamp = Date.now();
-                  trackedWorkersCache = response.workers || [];
-                  if (window.ICSIAdmin?.addIncident) {
-                      (response.emergencies || []).concat(response.safety_alerts || []).forEach(window.ICSIAdmin.addIncident);
-                  }
-              }
-              yoloPending = false;
-          }).catch(() => { yoloPending = false; });
-      } else {
-          yoloPending = false;
-      }
-  }
-
-  // Render YOLO tracked workers overlay (persistent IDs, trails, compliance rings)
-  if (useYolo && trackedWorkersCache.length > 0 && (Date.now() - lastYoloTimestamp) < 3000) {
-      trackedWorkersCache.forEach(worker => {
-          const isViol = renderTrackedWorker(ctx, worker, rules, workerAnimationStates, pillBadges, lastYoloResponse?.engine || 'yolo');
-          if (isViol && worker.missing_ppe.length > 0) {
-              const [wx1, wy1, wx2, wy2] = worker.bbox;
-              recordViolation(worker.missing_ppe, worker.confidence, wx1, wy1, wx2 - wx1, wy2 - wy1, media, 'Live Camera');
+      lastLiveSendAt = Date.now();
+      callYoloBackend(base64, rules, 'Live Camera', yoloFrameCounter, { stream_id: LIVE_STREAM_ID }, captureScale(media))
+        .then(response => {
+          if (!cameraActive || !response || response.status !== 'SUCCESS') return;
+          lastYoloResponse = response;
+          lastYoloTimestamp = Date.now();
+          trackedWorkersCache = response.workers || [];
+          recordBackendEvents(response, media, 'Live Camera');
+          if (window.ICSIAdmin?.addIncident) {
+            (response.emergencies || []).concat(response.safety_alerts || []).forEach(window.ICSIAdmin.addIncident);
           }
-      });
-
-      // Update person count from tracker if YOLO is active
-      document.getElementById('ls-persons').textContent = trackedWorkersCache.length;
-      const yoloViolCount = trackedWorkersCache.filter(w => !w.compliant).length;
-      const yoloCompCount = trackedWorkersCache.filter(w => w.compliant).length;
-      document.getElementById('ls-violations').textContent = yoloViolCount;
-      document.getElementById('ls-compliant').textContent = yoloCompCount;
-
-      // Update tracker stats display if element exists
-      const trackerEl = document.getElementById('tracker-stats');
-      if (trackerEl) {
-          const stats = lastYoloResponse?.tracker_stats || {};
-          trackerEl.textContent = `Tracked: ${stats.confirmed || 0} | IDs: ${stats.total_ids_assigned || 0}`;
-      }
-  }
-  if (lastYoloResponse?.fire_hazard) {
-      drawFireHazard(ctx, lastYoloResponse.fire_hazard);
+        })
+        .finally(() => { yoloPending = false; });
+    }
   }
 
-  // Engine indicator badge on canvas
-  {
-      const engineLabel = useYolo && trackedWorkersCache.length > 0
-          ? '\u26a1 YOLOv8 + ByteTrack'
-          : '\ud83d\udd0d COCO-SSD + HSV';
-      const engineColor = useYolo && trackedWorkersCache.length > 0 ? '#00f3ff' : '#a78bfa';
-      ctx.save();
-      ctx.fillStyle = 'rgba(0,0,0,0.55)';
-      ctx.beginPath();
-      ctx.roundRect(canvas.width - 175, 8, 167, 22, 6);
-      ctx.fill();
-      ctx.fillStyle = engineColor;
-      ctx.font = 'bold 10px Inter, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(engineLabel, canvas.width - 14, 19);
-      ctx.restore();
-  }
+  drawEngineBadge(ctx, canvas, backendLive);
 
-  // Update detected labels sidebar pills
   const labelsBox = document.getElementById('detected-labels');
   if (labelsBox) {
     labelsBox.className = 'detected-labels-pills-box';
     labelsBox.innerHTML = pillBadges.length > 0 ? pillBadges.join('') : '<span class="pill-badge pill-grey">No detections</span>';
   }
 
-  // Update Digital Twin Radar
-  if (typeof updateRadar === 'function') updateRadar(persons, canvas.width, canvas.height);
-
+  if (typeof updateRadar === 'function') updateRadar(people, canvas.width, canvas.height);
   updateStats();
-  
-  // Give main thread a breather to prevent UI freeze and allow the canvas to actually render
-  await new Promise(r => setTimeout(r, 15));
 
+  // Give the main thread a breather so the canvas renders and the UI stays responsive.
+  await new Promise(r => setTimeout(r, 15));
   frameId = requestAnimationFrame(runDetectionLoop);
+}
+
+// Small banner explaining why no verdicts are shown.
+function drawEngineNotice(ctx, canvas, text) {
+  ctx.save();
+  ctx.font = 'bold 12px Inter, sans-serif';
+  const w = Math.min(canvas.width - 16, ctx.measureText(text).width + 24);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+  ctx.beginPath();
+  ctx.roundRect(8, canvas.height - 38, w, 28, 6);
+  ctx.fill();
+  ctx.fillStyle = '#fbbf24';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 20, canvas.height - 24);
+  ctx.restore();
+}
+
+function drawEngineBadge(ctx, canvas, backendLive) {
+  const label = backendLive ? 'YOLOv8 + ByteTrack' : 'Browser preview';
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.roundRect(canvas.width - 175, 8, 167, 22, 6);
+  ctx.fill();
+  ctx.fillStyle = backendLive ? '#ececef' : '#a9acb5';
+  ctx.font = 'bold 10px Inter, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, canvas.width - 14, 19);
+  ctx.restore();
 }
 
 function updateRadar(persons, camW, camH) {
@@ -1005,16 +672,14 @@ function updateRadar(persons, camW, camH) {
         // Draw glowing dot
         ctx.beginPath();
         ctx.arc(radarX, radarY, 4, 0, 2 * Math.PI);
-        ctx.fillStyle = '#00d4ff';
-        ctx.shadowBlur = 10;
-        ctx.shadowColor = '#00d4ff';
-        ctx.fill();
+        ctx.fillStyle = '#f2b705';
+                ctx.fill();
         ctx.shadowBlur = 0;
         
         // Draw trailing echo
         ctx.beginPath();
         ctx.arc(radarX, radarY, 12, 0, 2 * Math.PI);
-        ctx.strokeStyle = 'rgba(0, 212, 255, 0.4)';
+        ctx.strokeStyle = 'rgba(242,183,5,0.4)';
         ctx.lineWidth = 1;
         ctx.stroke();
     });
@@ -1022,8 +687,8 @@ function updateRadar(persons, camW, camH) {
 
 const SKELETON_PAIRS = [[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
 function drawSkeleton(keypoints, ctx) {
-    ctx.fillStyle = '#00d4ff';
-    ctx.strokeStyle = '#00d4ff';
+    ctx.fillStyle = '#f2b705';
+    ctx.strokeStyle = '#f2b705';
     ctx.lineWidth = 2;
 
     keypoints.forEach(kp => {
@@ -1046,51 +711,28 @@ function drawSkeleton(keypoints, ctx) {
     });
 }
 
-function checkErgonomics(keypoints, ctx, pillBadges, allMissingItems) {
-    const nose = keypoints[0];
-    const leftShoulder = keypoints[5];
-    const rightShoulder = keypoints[6];
-    const leftHip = keypoints[11];
-    const rightHip = keypoints[12];
-    
-    if (nose && leftShoulder && leftHip && nose.score > 0.3 && leftShoulder.score > 0.3 && leftHip.score > 0.3) {
-        // Simple heuristic: if nose drops below hips, it's a fall
-        if (nose.y > leftHip.y) {
-            ctx.fillStyle = '#ef4444';
-            ctx.font = 'bold 12px Inter';
-            ctx.fillText('🚨 FALL DETECTED (Pose)', nose.x + 10, nose.y);
-            pillBadges.push(`<span class="pill-badge pill-red">🚨 Fall Detected</span>`);
-            allMissingItems.add('Fallen-Worker');
-        }
-        // If shoulders are way in front of hips horizontally but not vertically (bad bending)
-        else if (Math.abs(leftShoulder.x - leftHip.x) > 100 && (leftHip.y - leftShoulder.y) < 50) {
-            ctx.fillStyle = '#f59e0b';
-            ctx.font = 'bold 10px Inter';
-            ctx.fillText('⚠️ Poor Ergonomics', leftShoulder.x + 10, leftShoulder.y);
-            pillBadges.push(`<span class="pill-badge pill-red">⚠️ Bad Posture</span>`);
-        }
-    }
-}
+// CCTV grid: each camera is its own server stream (own tracker and behaviour history).
+const cctvStreamState = {}; // cam.id -> { pending, response, ts, frame, anim }
 
 async function runCCTVDetectionLoop() {
-  if (!cocoModel) {
+  const useYolo = shouldUseYolo();
+  if (!useYolo && !cocoModel) {
     setTimeout(() => requestAnimationFrame(runCCTVDetectionLoop), 1000);
     return;
   }
 
+  const rules = getCurrentRules();
   const activeCams = cameras.filter(c => c.active);
-  for (let cam of activeCams) {
+  for (const cam of activeCams) {
     const feedContainer = document.getElementById(`cctv-feed-${cam.id}`);
     if (!feedContainer) continue;
 
     const media = feedContainer.querySelector('video') || feedContainer.querySelector('img');
     const canvas = feedContainer.querySelector('.cctv-canvas-overlay');
-
     if (!media || !canvas) continue;
     if (media.tagName === 'VIDEO' && media.readyState < 2) continue;
     if (media.tagName === 'IMG' && media.naturalWidth === 0) continue;
 
-    // Scale canvas intrinsic size to match media intrinsic size exactly
     const nw = media.videoWidth || media.naturalWidth || 640;
     const nh = media.videoHeight || media.naturalHeight || 480;
     if (canvas.width !== nw || canvas.height !== nh) {
@@ -1099,180 +741,79 @@ async function runCCTVDetectionLoop() {
       canvas.style.objectFit = 'cover';
     }
 
+    const st = cctvStreamState[cam.id] || (cctvStreamState[cam.id] = { pending: false, response: null, ts: 0, frame: 0, anim: {}, startedAt: Date.now() });
+    if (useYolo && !st.pending) {
+      const base64 = captureFrameBase64(media);
+      if (base64) {
+        st.pending = true;
+        callYoloBackend(base64, rules, cam.name, ++st.frame, { stream_id: `cctv-${cam.id}` }, captureScale(media))
+          .then(response => {
+            if (!response || response.status !== 'SUCCESS') return;
+            st.response = response;
+            st.ts = Date.now();
+            recordBackendEvents(response, media, cam.name);
+          })
+          .finally(() => { st.pending = false; });
+      }
+    }
+
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    let preds = [];
-    try { preds = await cocoModel.detect(media); } catch (e) { console.error("Detection error:", e); }
+    const backendLive = useYolo && st.response && (Date.now() - st.ts) < BACKEND_FRESH_MS;
+    let personCount = 0;
+    let violCount = 0;
+    let maxConf = 0;
+    if (backendLive) {
+      const workersNow = st.response.workers || [];
+      workersNow.forEach(worker => {
+        const isViol = renderTrackedWorker(ctx, worker, rules, st.anim, [], st.response.engine || 'yolo');
+        if (isViol || (worker.risk_badges || []).length > 0) violCount++;
+        maxConf = Math.max(maxConf, worker.confidence || 0);
+      });
+      personCount = workersNow.length;
+      if (st.response.fire_hazard?.has_fire) {
+        drawFireHazard(ctx, st.response.fire_hazard);
+        violCount++;
+      }
+    } else if (cocoModel && (!useYolo || Date.now() - Math.max(st.ts, st.startedAt) > BACKEND_FRESH_MS)) {
+      let preds = [];
+      try { preds = await cocoModel.detect(media); } catch (e) { console.error('Detection error:', e); }
+      const persons = preds.filter(p => p.class === 'person' && p.score >= 0.6);
+      persons.forEach(p => {
+        const [bx, by, bw, bh] = p.bbox;
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bx, by, bw, bh);
+        maxConf = Math.max(maxConf, p.score);
+      });
+      personCount = persons.length;
+      drawEngineNotice(ctx, canvas, useYolo ? 'Waiting for detection server' : 'Preview only: no PPE checks');
+    }
     await new Promise(r => setTimeout(r, 10));
 
-    const persons = preds.filter(p => p.class === 'person' && p.score >= 0.6);
-
-    // Grab rules globally
-    const rules = {
-      hardhat: document.getElementById('rule-hardhat').checked,
-      vest: document.getElementById('rule-vest').checked,
-      mask: document.getElementById('rule-mask').checked,
-      glasses: document.getElementById('rule-glasses').checked,
-    };
-
-    let violCount = 0;
-    let compliantCount = 0;
-
-    persons.forEach((pred) => {
-      const [bx, by, bw, bh] = pred.bbox;
-
-      const missing = [];
-      // Expand regions to account for COCO-SSD sometimes missing the head
-      const hasHardhat = rules.hardhat ? analyzeZone(media, bx, Math.max(0, by - bh * 0.15), bw, bh * 0.40, 'hardhat') : true;
-      const hasVest = rules.vest ? analyzeZone(media, bx, by + bh * 0.15, bw, bh * 0.65, 'vest') : true;
-      const hasMask = rules.mask ? analyzeZone(media, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.30, 'mask') : true;
-      const hasGlasses = rules.glasses ? analyzeZone(media, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.25, 'glasses') : true;
-
-      if (rules.hardhat && !hasHardhat) missing.push('NO-Hardhat');
-      if (rules.vest && !hasVest) missing.push('NO-Vest');
-      if (rules.mask && !hasMask) missing.push('NO-Mask');
-      if (rules.glasses && !hasGlasses) missing.push('NO-Glasses');
-
-      ctx.strokeStyle = missing.length > 0 ? '#ef4444' : '#10b981';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(bx, by, bw, bh);
-
-      ctx.textBaseline = 'top';
-      if (missing.length > 0) {
-        violCount++;
-        if (!hasHardhat && rules.hardhat) {
-          const hx = bx + bw * 0.1, hy = by, hw = bw * 0.8, hh = bh * 0.32;
-          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.strokeRect(hx, hy, hw, hh);
-          ctx.fillStyle = '#ef4444'; ctx.fillRect(hx, hy, 110, 18);
-          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 10px Inter'; ctx.fillText('NO-Hardhat', hx + 4, hy + 3);
-        }
-        if (!hasMask && rules.mask) {
-          const fx = bx + bw * 0.22, fy = by + bh * 0.2, fw = bw * 0.56, fh = bh * 0.22;
-          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.strokeRect(fx, fy, fw, fh);
-          ctx.fillStyle = '#ef4444'; ctx.fillRect(fx, fy, 95, 18);
-          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 10px Inter'; ctx.fillText('NO-Mask', fx + 4, fy + 3);
-        }
-        if (!hasGlasses && rules.glasses) {
-          const gx = bx + bw * 0.2, gy = by + bh * 0.14, gw = bw * 0.6, gh = bh * 0.16;
-          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.strokeRect(gx, gy, gw, gh);
-          ctx.fillStyle = '#ef4444'; ctx.fillRect(gx, gy, 112, 18);
-          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 10px Inter'; ctx.fillText('NO-Glasses', gx + 4, gy + 3);
-        }
-        if (!hasVest && rules.vest) {
-          const tx = bx + bw * 0.05, ty = by + bh * 0.35, tw = bw * 0.9, th = bh * 0.42;
-          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.strokeRect(tx, ty, tw, th);
-          ctx.fillStyle = '#ef4444'; ctx.fillRect(tx, ty, 105, 18);
-          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 10px Inter'; ctx.fillText('NO-Vest', tx + 4, ty + 3);
-        }
-
-        recordViolation(missing, pred.score, bx, by, bw, bh, media, cam.name);
-      } else {
-        compliantCount++;
-        ctx.fillStyle = '#10b981';
-        ctx.fillRect(bx, by, 90, 20);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 11px Inter';
-        ctx.fillText(`Person ${(pred.score * 100).toFixed(0)}%`, bx + 5, by + 4);
-      }
-    });
-
-    cam.workers = persons.length;
-    const metaSpan = feedContainer.nextElementSibling.querySelector('.cctv-zone-meta');
-    const camV = violations.filter(v => v.camZone === cam.name).length;
+    cam.workers = personCount;
+    const metaSpan = feedContainer.nextElementSibling?.querySelector('.cctv-zone-meta');
     if (metaSpan) {
+      const camV = violations.filter(v => v.camZone === cam.name).length;
       metaSpan.textContent = `${cam.workers} workers · ${camV} violations`;
     }
 
     if (maximizedCCTVId === cam.id) {
       const pElem = document.getElementById(`ls-persons-${cam.id}`);
       if (pElem) {
-        pElem.textContent = persons.length;
-        document.getElementById(`ls-violations-${cam.id}`).textContent = violCount;
-        document.getElementById(`ls-compliant-${cam.id}`).textContent = compliantCount;
-        const maxConf = persons.length > 0 ? Math.max(...persons.map(p => p.score)) : 0;
-        document.getElementById(`ls-conf-${cam.id}`).textContent = persons.length > 0 ? (maxConf * 100).toFixed(1) + '%' : '—';
+        pElem.textContent = personCount;
+        document.getElementById(`ls-violations-${cam.id}`).textContent = backendLive ? violCount : '—';
+        document.getElementById(`ls-compliant-${cam.id}`).textContent = backendLive ? Math.max(0, personCount - violCount) : '—';
+        document.getElementById(`ls-conf-${cam.id}`).textContent = personCount > 0 ? (maxConf * 100).toFixed(1) + '%' : '—';
         const framesElem = document.getElementById(`ls-frames-${cam.id}`);
         framesElem.textContent = (parseInt(framesElem.textContent || 0) + 1).toString();
       }
     }
   }
 
-  // Run loop twice a second to save CPU
-  setTimeout(() => {
-    requestAnimationFrame(runCCTVDetectionLoop);
-  }, 500);
-}
-
-function analyzeZone(video, bx, by, bw, bh, type) {
-  try {
-    const tc = document.createElement('canvas');
-    tc.width  = Math.max(1, Math.round(bw));
-    tc.height = Math.max(1, Math.round(bh));
-    tc.getContext('2d').drawImage(
-      video,
-      Math.max(0, Math.round(bx)), Math.max(0, Math.round(by)),
-      Math.round(bw), Math.round(bh),
-      0, 0, tc.width, tc.height
-    );
-    const data  = tc.getContext('2d').getImageData(0, 0, tc.width, tc.height).data;
-    let match = 0, total = data.length / 4;
-
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i], g = data[i + 1], b = data[i + 2];
-      const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
-      const delta = maxC - minC;
-      const sat = maxC === 0 ? 0 : delta / maxC;   // 0..1
-      const val = maxC / 255;                       // 0..1
-      // Full hue 0..360
-      let hue = 0;
-      if (delta > 0) {
-        if (maxC === r)      hue = 60 * (((g - b) / delta + 6) % 6);
-        else if (maxC === g) hue = 60 * ((b - r) / delta + 2);
-        else                 hue = 60 * ((r - g) / delta + 4);
-      }
-
-      if (type === 'hardhat') {
-        // Only distinctively coloured hardhats — grey/black removed (match hair & background walls)
-        const isYellow = hue >= 35 && hue <= 75  && sat >= 0.35 && val >= 0.40;
-        const isOrange = (hue <= 22 || hue >= 338) && sat >= 0.40 && val >= 0.35;
-        const isBlue   = hue >= 185 && hue <= 245 && sat >= 0.40 && val >= 0.30;
-        const isGreen  = hue >= 80  && hue <= 150 && sat >= 0.40 && val >= 0.30;
-        // White: strict — prevents background walls & bright ceiling from triggering
-        const isWhite  = sat <= 0.15 && val >= 0.85;
-        if (isYellow || isOrange || isBlue || isGreen || isWhite) match++;
-
-      } else if (type === 'vest') {
-        // Neon yellow-green (chartreuse → lime) — widest range, most important
-        const isNeonYG  = hue >= 35  && hue <= 95  && sat >= 0.30 && val >= 0.35;
-        // Neon orange hi-vis
-        const isOrange  = hue >= 8   && hue <= 38  && sat >= 0.40 && val >= 0.40;
-        // Hi-vis red
-        const isRed     = (hue <= 10 || hue >= 340) && sat >= 0.45 && val >= 0.35;
-        // Retroreflective silver/white stripes
-        const isStripe  = sat <= 0.20 && val >= 0.72;
-        // Blue/navy vest
-        const isBlue    = hue >= 185 && hue <= 245 && sat >= 0.25 && val >= 0.25;
-        if (isNeonYG || isOrange || isRed || isStripe || isBlue) match++;
-
-      } else if (type === 'mask') {
-        const isBlue  = hue >= 175 && hue <= 235 && sat >= 0.30 && val >= 0.25;
-        const isWhite = sat <= 0.18 && val >= 0.78;
-        const isGrey  = sat <= 0.20 && val >= 0.30 && val <= 0.80;
-        const isBlack = sat <= 0.30 && val <= 0.22;
-        if (isBlue || isWhite || isGrey || isBlack) match++;
-
-      } else if (type === 'glasses') {
-        const isDark  = val <= 0.20;
-        const isClear = sat <= 0.10 && val >= 0.88;
-        if (isDark || isClear) match++;
-      }
-    }
-
-    // Mirrors Python ppe_analyzer.py thresholds
-    const thresholds = { hardhat: 0.15, vest: 0.07, mask: 0.05, glasses: 0.03 };
-    return (match / total) > (thresholds[type] ?? 0.07);
-  } catch (e) { return false; }
+  // Twice a second per camera keeps CPU and server load reasonable.
+  setTimeout(() => requestAnimationFrame(runCCTVDetectionLoop), 500);
 }
 
 function setLiveStatus(compliant) {
@@ -1331,72 +872,79 @@ function captureSnapshot() {
 // ===========================
 // VIOLATION RECORDING
 // ===========================
-recordViolation._last = {};
-recordViolation._lastSignature = {};
+// One row per episode: a condition (same camera, same worker, same violation) is recorded when it
+// starts and again only after it has been absent for LIVE_EPISODE_GAP_MS. Different workers and
+// different violations are recorded independently.
+const LIVE_EPISODE_GAP_MS = 10000;
+const liveEpisodes = new Map(); // key -> last time seen (ms)
 
-function recordViolation(missing, confidence, bx, by, bw, bh, video, camZone = 'Live Camera') {
+function startsNewEpisode(key, now) {
+  const last = liveEpisodes.get(key);
+  liveEpisodes.set(key, now);
+  if (liveEpisodes.size > 1000) {
+    for (const [k, t] of liveEpisodes) if (now - t > LIVE_EPISODE_GAP_MS) liveEpisodes.delete(k);
+  }
+  return last === undefined || now - last > LIVE_EPISODE_GAP_MS;
+}
+
+function recordViolation(missing, confidence, bx, by, bw, bh, video, camZone = 'Live Camera', opts = {}) {
   const now = Date.now();
-  const signature = [...missing].sort().join(',');
+  const subject = opts.subject || 'Person';
+  const key = `${camZone}|${opts.key || subject + '|' + [...missing].sort().join(',')}`;
+  if (!startsNewEpisode(key, now)) return;
 
-  // Initialize for this camera if missing
-  if (!recordViolation._last[camZone]) {
-    recordViolation._last[camZone] = 0;
-    recordViolation._lastSignature[camZone] = "";
-  }
-
-  // Prevent duplicate records for the exact same violation for 60 seconds
-  if (signature === recordViolation._lastSignature[camZone] && now - recordViolation._last[camZone] < 60000) {
-    return;
-  }
-  // Absolute minimum cooldown for ANY violation to prevent fluctuation spam
-  if (now - recordViolation._last[camZone] < 15000) return;
-
-  recordViolation._last[camZone] = now;
-  recordViolation._lastSignature[camZone] = signature;
-
-  violationTodayCount++;
   const snap = document.getElementById('snap-canvas');
-  snap.width = Math.round(bw);
-  snap.height = Math.round(bh);
-  try { snap.getContext('2d').drawImage(video, Math.max(0, Math.round(bx)), Math.max(0, Math.round(by)), Math.round(bw), Math.round(bh), 0, 0, Math.round(bw), Math.round(bh)); } catch (e) { }
+  const sx = Math.max(0, Math.round(bx)), sy = Math.max(0, Math.round(by));
+  const sw = Math.max(1, Math.round(bw)), sh = Math.max(1, Math.round(bh));
+  snap.width = sw;
+  snap.height = sh;
+  try { snap.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh); } catch (e) { }
   const imgSrc = snap.toDataURL('image/jpeg', 0.7);
-  // Track coordinate for Heatmap
-  const cx = bx + bw / 2;
-  const cy = by + bh; // bottom feet
-  violationHeatmapData.push({x: cx, y: cy, w: 1});
-  if (violationHeatmapData.length > 100) violationHeatmapData.shift(); // keep last 100
+  violationHeatmapData.push({ x: bx + bw / 2, y: by + bh, w: 1 });
+  if (violationHeatmapData.length > 100) violationHeatmapData.shift();
 
   recordViolationEntry({
-    subject: `Worker ${violations.length + 1}`,
+    subject,
     missing,
     confidence,
     camZone,
-    details: generateViolationDetails(missing),
+    details: opts.details || generateViolationDetails(missing),
     imageSrc: imgSrc
   });
 
-  // Sound
   if (document.getElementById('alert-sound')?.checked) {
     try {
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
+      const actx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = actx.createOscillator();
       osc.type = 'square';
       osc.frequency.value = 880;
-      osc.connect(ctx.destination);
+      osc.connect(actx.destination);
       osc.start();
       setTimeout(() => osc.stop(), 150);
     } catch (e) { }
   }
 
-  // Groq Violation Alert — fire immediately when a new violation is logged
   triggerGroqViolationAlert(missing, camZone);
 
-  // Feed deep learning
   dlIterations++;
   document.getElementById('dl-iterations').textContent = dlIterations;
   document.getElementById('dl-workers-analyzed').textContent = Math.floor(dlIterations * 0.7);
   document.getElementById('ds-viol-count').textContent = violations.length;
   addDLConsoleLog(`[LEARN] New violation event ingested. Pattern analysis updating... [iter=${dlIterations}]`, 'warn');
+}
+
+// Live / CCTV: record every condition the server currently reports, once per episode.
+function recordBackendEvents(response, media, camZone) {
+  const mw = media.videoWidth || media.naturalWidth || 640;
+  const mh = media.videoHeight || media.naturalHeight || 480;
+  collectDetectionEvents(response).forEach(ev => {
+    const [x1, y1, x2, y2] = ev.bbox || [0, 0, mw, mh];
+    recordViolation(ev.labels, ev.confidence, x1, y1, x2 - x1, y2 - y1, media, camZone, {
+      subject: ev.workerId === 'ZONE' ? 'Zone' : ev.workerId,
+      key: ev.key,
+      details: ev.details,
+    });
+  });
 }
 
 // ===========================
@@ -1405,7 +953,7 @@ function recordViolation(missing, confidence, bx, by, bw, bh, video, camZone = '
 
 window.toggleHeatmap = function(state) {
   showHeatmap = state;
-  const canvas = document.getElementById('heatmap-canvas');
+  const canvas = document.getElementById('live-heatmap-canvas');
   if (canvas) {
     canvas.style.opacity = state ? '1' : '0';
     if (state) renderHeatmap();
@@ -1419,17 +967,15 @@ window.toggleDrawZoneMode = function() {
   const canvas = document.getElementById('danger-zone-canvas');
   
   if (isDrawingZone) {
-    btn.style.background = '#f59e0b';
-    btn.style.color = '#000';
-    btn.textContent = '🛑 Cancel Drawing';
+    btn.classList.add('is-drawing');
+    btn.textContent = 'Cancel drawing';
     if (help) help.style.display = 'block';
     if (canvas) canvas.style.pointerEvents = 'auto';
     dangerZonePoints = []; // reset
     renderDangerZone();
   } else {
-    btn.style.background = 'rgba(245, 158, 11, 0.2)';
-    btn.style.color = '#f59e0b';
-    btn.textContent = '🚧 Draw Danger Zone';
+    btn.classList.remove('is-drawing');
+    btn.textContent = 'Draw danger zone';
     if (help) help.style.display = 'none';
     if (canvas) canvas.style.pointerEvents = 'none';
   }
@@ -1460,9 +1006,8 @@ function setupDangerZoneCanvas() {
         isDrawingZone = false;
         const btn = document.getElementById('btn-draw-zone');
         if (btn) {
-          btn.style.background = 'rgba(245, 158, 11, 0.2)';
-          btn.style.color = '#f59e0b';
-          btn.textContent = '🚧 Redraw Danger Zone';
+          btn.classList.remove('is-drawing');
+          btn.textContent = 'Redraw danger zone';
         }
         const help = document.getElementById('draw-zone-help');
         if (help) help.style.display = 'none';
@@ -1522,7 +1067,7 @@ function renderDangerZone() {
       // Label
       ctx.fillStyle = '#ef4444';
       ctx.font = 'bold 14px Inter';
-      ctx.fillText('🚧 RESTRICTED ZONE', dangerZonePoints[0].x, dangerZonePoints[0].y - 10);
+      ctx.fillText('RESTRICTED ZONE', dangerZonePoints[0].x, dangerZonePoints[0].y - 10);
     } else {
       ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 2;
@@ -1553,7 +1098,7 @@ function isPointInPolygon(point, vs) {
 
 function renderHeatmap() {
   if (!showHeatmap) return;
-  const canvas = document.getElementById('heatmap-canvas');
+  const canvas = document.getElementById('live-heatmap-canvas');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1701,7 +1246,7 @@ window.requestAIBriefing = async function() {
   const textDiv = document.getElementById('ai-briefing-text');
   if (!btn || !textDiv) return;
 
-  btn.textContent = '⏳ Generating briefing...';
+  btn.textContent = 'Generating briefing…';
   btn.disabled = true;
   textDiv.style.display = 'block';
   textDiv.textContent = 'Groq is analyzing your shift data...';
@@ -1728,7 +1273,7 @@ window.requestAIBriefing = async function() {
   } catch (e) {
     textDiv.textContent = 'Failed to generate briefing.';
   } finally {
-    btn.textContent = '📊 Get AI Shift Briefing';
+    btn.textContent = 'Get shift briefing';
     btn.disabled = false;
   }
 };
@@ -1736,10 +1281,19 @@ window.requestAIBriefing = async function() {
 // ===========================
 // STATS UPDATES
 // ===========================
+// Violations recorded today in the event store (live and video); falls back to this
+// session's count when the store is unavailable.
+function violationsTodayCount() {
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const stored = (dbViolationRows || []).filter(r => r.ts * 1000 >= midnight.getTime()).length;
+  return Math.max(stored, violationTodayCount);
+}
+
 function updateStats() {
   const activeWorkers = workers.length;
+  const todayCount = violationsTodayCount();
   document.getElementById('stat-active-workers').textContent = activeWorkers;
-  document.getElementById('stat-violations-today').textContent = violationTodayCount;
+  document.getElementById('stat-violations-today').textContent = todayCount;
   // Compute PPE compliance as percentage of currently active workers who are compliant.
   // If there are no registered workers, default to 100% (no one to be non-compliant).
   let compliance = 100;
@@ -1749,12 +1303,13 @@ function updateStats() {
   }
   document.getElementById('stat-compliance').textContent = compliance + '%';
   document.getElementById('stat-cameras-online').textContent = cameraActive ? cameras.length + 1 : cameras.length;
-  const riskScore = violationTodayCount === 0 ? 'LOW' : (violationTodayCount < 3 ? 'MEDIUM' : 'HIGH');
+  const riskScore = todayCount === 0 ? 'LOW' : (todayCount < 3 ? 'MEDIUM' : 'HIGH');
   document.getElementById('stat-risk-score').textContent = riskScore;
-  const acc = dlIterations > 0 ? Math.min(99.9, 70 + dlIterations * 0.5).toFixed(1) + '%' : '—';
-  document.getElementById('stat-model-acc').textContent = acc;
+  // No measured accuracy is available in the browser; show none rather than an estimate.
+  document.getElementById('stat-model-acc').textContent = '—';
   document.getElementById('stat-model-acc').className = 'stat-value success-text';
-  document.getElementById('viol-count-label').textContent = violations.length + ' record' + (violations.length !== 1 ? 's' : '');
+  const totalRecords = violations.length + (dbViolationRows || []).length;
+  document.getElementById('viol-count-label').textContent = totalRecords + ' record' + (totalRecords !== 1 ? 's' : '');
 }
 
 function updateCameras(delta) {
@@ -1764,7 +1319,7 @@ function updateCameras(delta) {
 
 function updateViolationNav() {
   const badge = document.getElementById('nav-violations-count');
-  if (badge) badge.textContent = violations.length;
+  if (badge) badge.textContent = violations.length + (dbViolationRows || []).length;
 }
 
 // ===========================
@@ -1773,12 +1328,17 @@ function updateViolationNav() {
 function renderRecentViolations() {
   const container = document.getElementById('dash-recent-violations');
   if (!container) return;
-  if (!violations.length) { container.innerHTML = '<div class="empty-mini">No violations detected yet.</div>'; return; }
-  container.innerHTML = violations.slice(0, 5).map(v => `
+  // Stored events are the record (live violations are persisted too); this session's
+  // rows are shown when the event store is unavailable.
+  const rows = (dbViolationRows && dbViolationRows.length)
+    ? dbViolationRows.slice().sort((a, b) => b.ts - a.ts)
+    : violations;
+  if (!rows.length) { container.innerHTML = '<div class="empty-mini">No violations detected yet.</div>'; return; }
+  container.innerHTML = rows.slice(0, 5).map(v => `
     <div class="viol-mini-row">
-      <span class="viol-mini-label">${v.subject}: ${v.violations.join(', ')}</span>
-      <span class="viol-mini-time">${v.time} · ${v.camZone}</span>
-      <div class="viol-mini-detail">${v.details}</div>
+      <span class="viol-mini-label">${escHtml(v.subject)}: ${escHtml((v.violations || []).join(', '))}</span>
+      <span class="viol-mini-time">${escHtml(v.time)} · ${escHtml(v.camZone)}</span>
+      <div class="viol-mini-detail">${escHtml(v.details)}</div>
     </div>`).join('');
 }
 
@@ -1881,19 +1441,66 @@ function animateHeatmap() {
 // ===========================
 // DASHBOARD AI INSIGHTS
 // ===========================
-function startDashboardUpdates() {
-  const insights = [
-    'Workers in <strong>Zone A</strong> show 94% PPE compliance over last 2 hours.',
-    'Machine M1 proximity exceeded safe threshold <strong>3 times</strong> today.',
-    'RAG model recommends reviewing <strong>OSHA 1910.135</strong> for head protection.',
-    'Deep learning detected <strong>PPE removal pattern</strong> near welding area.',
-    'No hard hat violations in <strong>last 4 hours</strong> — compliance improving.',
-    'Model confidence increased to <strong>' + (70 + dlIterations * 0.5).toFixed(1) + '%</strong> after recent training.',
-  ];
+// Insights are computed from recorded data only (event store, open emergencies, audit chain).
+const INSIGHT_LABELS = {
+  PPE_VIOLATION: 'PPE violations', FALL: 'falls', WORKER_FALL: 'falls', WORKER_DOWN: 'workers down',
+  PROLONGED_LYING: 'workers lying down', POSSIBLE_SLEEPING: 'possible sleeping',
+  PROLONGED_IMMOBILITY: 'immobile workers', CELL_PHONE_USE: 'phone use', FIRE_HAZARD: 'fire hazards',
+  ABNORMAL_POSTURE: 'unsafe postures', WORKER_UNRESPONSIVE: 'unresponsive workers',
+};
+
+async function buildDashboardInsights() {
+  const getJson = url => fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const [evRes, emRes, chain] = await Promise.all([
+    getJson('/api/v1/events/events?limit=500'),
+    getJson('/api/emergency-alerts'),
+    getJson('/api/v1/events/chain/verify'),
+  ]);
+  const rows = [];
+  const dayAgo = Date.now() / 1000 - 86400;
+  const events = ((evRes && evRes.events) || []).filter(e => (e.created_at || 0) >= dayAgo);
+
+  if (!events.length) {
+    rows.push('No safety events recorded in the <strong>last 24 hours</strong>.');
+  } else {
+    const byType = {};
+    const byZone = {};
+    events.forEach(e => {
+      byType[e.event_type] = (byType[e.event_type] || 0) + 1;
+      if (e.zone) byZone[e.zone] = (byZone[e.zone] || 0) + 1;
+    });
+    rows.push(`<strong>${events.length}</strong> safety events recorded in the last 24 hours.`);
+    Object.entries(byType).sort((a, b) => b[1] - a[1]).slice(0, 3).forEach(([type, n]) => {
+      rows.push(`<strong>${n}</strong> ${escHtml(INSIGHT_LABELS[type] || type.replace(/_/g, ' ').toLowerCase())}.`);
+    });
+    const topZone = Object.entries(byZone).sort((a, b) => b[1] - a[1])[0];
+    if (topZone) rows.push(`Most events in <strong>${escHtml(topZone[0])}</strong> (${topZone[1]}).`);
+  }
+
+  const openEmergencies = ((emRes && emRes.alerts) || []).filter(a => a.status === 'Open').length;
+  rows.push(openEmergencies
+    ? `<strong>${openEmergencies}</strong> emergency alert${openEmergencies > 1 ? 's' : ''} awaiting acknowledgement.`
+    : 'No open emergency alerts.');
+
+  if (chain && typeof chain.ok === 'boolean') {
+    rows.push(chain.ok
+      ? `Audit log intact: <strong>${chain.checked}</strong> events verified.`
+      : `<strong>Audit log integrity check failed</strong>: ${escHtml(chain.message || '')}`);
+  }
+  return rows;
+}
+
+async function startDashboardUpdates() {
   const panel = document.getElementById('dash-ai-insights');
   if (panel) {
-    panel.innerHTML = insights.map(i => `<div class="insight-row">${i}</div>`).join('');
+    try {
+      const insights = await buildDashboardInsights();
+      panel.innerHTML = insights.map(i => `<div class="insight-row">${i}</div>`).join('');
+    } catch (e) {
+      console.warn('Insights update failed', e);
+    }
   }
+  await loadDatabaseViolations();
   updateStats();
   setTimeout(startDashboardUpdates, 15000);
 }
@@ -1974,7 +1581,7 @@ function renderCCTVGrid() {
       <div class="cctv-cell-footer">
         <span class="cctv-zone-meta">${cam.workers} workers · ${cam.violations} violations</span>
         <div style="display:flex;gap:6px;align-items:center;">
-          <button class="btn btn-sm cctv-vision-btn" onclick="toggleVisionAI(!visionAIEnabled)" style="background:var(--bg-card);border:1px solid var(--border);color:var(--cyan);font-size:0.7rem;display:flex;align-items:center;gap:4px;">✨ Vision AI</button>
+          <button class="btn btn-sm cctv-vision-btn" onclick="toggleVisionAI(!visionAIEnabled)" >Vision AI</button>
           <button class="btn-icon-sm btn-info" onclick="toggleCCTVModal(${cam.id})" title="Details">ℹ️</button>
           <button class="btn btn-primary btn-sm" onclick="activateCCTVCamera(${cam.id})">Activate Feed</button>
         </div>
@@ -2357,20 +1964,20 @@ function drawLossChart() {
   ctx.lineTo(pts[0].x, h - 20);
   ctx.closePath();
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, 'rgba(0,212,255,0.25)');
-  grad.addColorStop(1, 'rgba(0,212,255,0)');
+  grad.addColorStop(0, 'rgba(242,183,5,0.18)');
+  grad.addColorStop(1, 'rgba(242,183,5,0)');
   ctx.fillStyle = grad;
   ctx.fill();
 
   // Loss line
   ctx.beginPath();
-  ctx.strokeStyle = '#00d4ff';
+  ctx.strokeStyle = '#f2b705';
   ctx.lineWidth = 2;
   pts.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
   ctx.stroke();
 
   // Current loss label
-  ctx.fillStyle = '#00d4ff';
+  ctx.fillStyle = '#f2b705';
   ctx.font = '11px JetBrains Mono';
   ctx.textAlign = 'left';
   ctx.fillText(`Loss: ${dlLossHistory[dlLossHistory.length - 1]}`, 44, 16);
@@ -2412,28 +2019,31 @@ function renderViolationsTable() {
   const search = (document.getElementById('viol-search')?.value || '').toLowerCase();
   const fromDate = document.getElementById('viol-from')?.value;
   const toDate = document.getElementById('viol-to')?.value;
-  const filtered = violations.filter(v => {
+  const allRows = violations.concat(dbViolationRows || []);
+  const filtered = allRows.filter(v => {
     const ms = !search || v.subject.toLowerCase().includes(search) || v.details.toLowerCase().includes(search) || v.violations.some(x => x.toLowerCase().includes(search)) || v.camZone?.toLowerCase().includes(search) || v.date.includes(search);
     return ms && (!fromDate || v.date >= fromDate) && (!toDate || v.date <= toDate);
   });
-  document.getElementById('viol-count-label').textContent = violations.length + ' record' + (violations.length !== 1 ? 's' : '');
+  document.getElementById('viol-count-label').textContent = allRows.length + ' record' + (allRows.length !== 1 ? 's' : '');
   const tbody = document.getElementById('violations-tbody');
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="10" class="table-empty">${violations.length === 0 ? 'No violations recorded. Start Camera AI to begin monitoring.' : 'No records match your search/filter.'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="table-empty">${allRows.length === 0 ? 'No violations recorded. Start Camera AI to begin monitoring.' : 'No records match your search/filter.'}</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered.map((v, i) => `
     <tr>
       <td>${i + 1}</td>
-      <td>${v.date}</td>
-      <td style="font-family:var(--font-mono);font-size:0.78rem">${v.time}</td>
-      <td>${v.camZone || 'Live Camera'}</td>
-      <td>${v.subject}</td>
-      <td><span class="violation-txt">${v.violations.join(', ')}</span></td>
-      <td>${v.details}</td>
-      <td><span class="violation-conf-txt">${v.confidence}</span></td>
-      <td><img src="${v.imageSrc}" class="thumb-img" alt="violation" onclick="enlargeImg('${v.imageSrc}')"></td>
-      <td><button class="btn-del-row" onclick="deleteViolation(${v.id})"><svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>Delete</button></td>
+      <td>${escHtml(v.date)}</td>
+      <td style="font-family:var(--font-mono);font-size:0.78rem">${escHtml(v.time)}</td>
+      <td>${escHtml(v.camZone || 'Live Camera')}</td>
+      <td>${escHtml(v.subject)}</td>
+      <td><span class="violation-txt">${escHtml(v.violations.join(', '))}</span></td>
+      <td>${escHtml(v.details)}</td>
+      <td><span class="violation-conf-txt">${escHtml(v.confidence)}</span></td>
+      <td>${v.imageSrc ? `<img src="${v.imageSrc}" class="thumb-img" alt="violation" onclick="enlargeImg('${v.imageSrc}')">` : '<span style="color:var(--text-muted)">—</span>'}</td>
+      <td>${v.fromDb
+        ? `<button class="btn btn-primary btn-sm" data-event-id="${escHtml(v.eventId)}" data-event-type="${escHtml(v.violations[0])}" onclick="triggerInvestigator(this.dataset.eventId, this.dataset.eventType)" style="font-size:0.65rem;padding:2px 8px;">Investigate</button>`
+        : `<button class="btn-del-row" onclick="deleteViolation(${v.id})"><svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>Delete</button>`}</td>
     </tr>`).join('');
 }
 
@@ -2518,7 +2128,8 @@ const PAGE_NAMES = {
   dashboard: 'Safety Dashboard', 'live-detection': 'Live Detection', cctv: 'CCTV Monitor',
   rag: 'Safety Knowledge Base', deeplearning: 'Deep Learning Engine', violations: 'Violation History',
   workers: 'Workers & Officers', analytics: 'Accident Analytics', fatigue: 'Fatigue Detection AI',
-  voice: 'Voice Emergency AI', riskmap: 'Real-time Risk Map', drone: 'Drone Monitor'
+  voice: 'Voice Emergency AI', riskmap: 'Real-time Risk Map', drone: 'Drone Monitor',
+  'video-upload': 'Video Upload & Analysis', sentinel: 'AI Sentinel Guardian'
 };
 
 // Patch navigateTo to use extended names
@@ -2568,7 +2179,7 @@ function renderNearMissList() {
   const list = document.getElementById('nearmiss-list');
   if (!list) return;
   if (!nearMisses.length) { list.innerHTML = '<div class="empty-mini">No near misses logged.</div>'; return; }
-  list.innerHTML = nearMisses.map(m => `<div class="nearmiss-row">⚠️ ${m}</div>`).join('');
+  list.innerHTML = nearMisses.map(m => `<div class="nearmiss-row">${m}</div>`).join('');
 }
 
 function renderAnalyticsCharts() {
@@ -2692,6 +2303,7 @@ let fatigueStartTime = null, fatigueBlinkCount = 0;
 let fatigueState = {};
 
 function setupFatigue() {
+  if (!document.getElementById('btn-fatigue-start')) return;  // fatigue panel not on this page
   document.getElementById('btn-fatigue-start').addEventListener('click', startFatigue);
   document.getElementById('btn-fatigue-stop').addEventListener('click', stopFatigue);
   populateWebcams();
@@ -2923,6 +2535,7 @@ let voiceAudioCtx = null, voiceAnalyser = null, voiceStream = null, voiceActive 
 let voiceAlertCount = 0, speechRecog = null, voiceAnimId = null;
 
 function setupVoice() {
+  if (!document.getElementById('btn-voice-start')) return;  // voice panel not on this page
   document.getElementById('btn-voice-start').addEventListener('click', startVoiceMonitor);
   document.getElementById('btn-voice-stop').addEventListener('click', stopVoiceMonitor);
 }
@@ -2986,8 +2599,7 @@ function startVoiceVisualizer() {
     const sliceWidth = canvas.width * 1.0 / bufferLen;
     let x = 0;
     ctx.lineWidth = 2;
-    ctx.strokeStyle = '#00d4ff';
-    ctx.shadowBlur = 8; ctx.shadowColor = '#00d4ff';
+    ctx.strokeStyle = '#f2b705';
     ctx.beginPath();
     let maxAmplitude = 0;
     for (let i = 0; i < bufferLen; i++) {
@@ -3083,6 +2695,7 @@ let mapWorkers = [];
 let riskAlerts = [];
 
 function setupRiskMap() {
+  if (!document.getElementById('btn-add-zone')) return;  // risk-map editor not on this page
   document.getElementById('btn-add-zone').addEventListener('click', () => {
     const name = document.getElementById('rz-name').value.trim() || 'Zone ' + (riskZones.length + 1);
     const risk = document.getElementById('rz-risk').value;
@@ -3179,9 +2792,9 @@ function animateRiskMap() {
   // Simulate a drone blip
   const droneX = 430 + Math.sin(Date.now() / 2000) * 120;
   const droneY = 180 + Math.cos(Date.now() / 2500) * 80;
-  ctx.strokeStyle = 'rgba(0,212,255,0.7)'; ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(242,183,5,0.7)'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(droneX, droneY, 14, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = 'rgba(0,212,255,0.9)'; ctx.font = 'bold 10px Inter'; ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(242,183,5,0.9)'; ctx.font = 'bold 10px Inter'; ctx.textAlign = 'center';
   ctx.fillText('⬡', droneX, droneY + 4);
 
   riskMapId = requestAnimationFrame(animateRiskMap);
@@ -3204,7 +2817,7 @@ function renderRiskAlerts() {
   const el = document.getElementById('risk-alerts-list');
   if (!el) return;
   el.innerHTML = riskAlerts.slice(0, 8).map(a =>
-    `<div class="risk-alert-row ${a.type}">⚠️ ${a.text}</div>`).join('');
+    `<div class="risk-alert-row ${a.type}">${a.text}</div>`).join('');
 }
 
 // ===========================
@@ -3337,17 +2950,16 @@ function animateDroneMap() {
 
     // Coverage circle
     const grad = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, 60);
-    grad.addColorStop(0, 'rgba(0,212,255,0.1)'); grad.addColorStop(1, 'rgba(0,212,255,0)');
+    grad.addColorStop(0, 'rgba(242,183,5,0.1)'); grad.addColorStop(1, 'rgba(242,183,5,0)');
     ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(d.x, d.y, 60, 0, Math.PI * 2); ctx.fill();
 
     // Drone icon
-    ctx.strokeStyle = '#00d4ff'; ctx.lineWidth = 2.5;
-    ctx.shadowBlur = 16; ctx.shadowColor = '#00d4ff';
+    ctx.strokeStyle = '#f2b705'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(d.x, d.y, 12, 0, Math.PI * 2); ctx.stroke();
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#00d4ff'; ctx.font = 'bold 14px Inter'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#f2b705'; ctx.font = 'bold 14px Inter'; ctx.textAlign = 'center';
     ctx.fillText('⬡', d.x, d.y + 5);
-    ctx.font = '10px Inter'; ctx.fillStyle = 'rgba(0,212,255,0.8)';
+    ctx.font = '10px Inter'; ctx.fillStyle = 'rgba(242,183,5,0.8)';
     ctx.fillText(d.name, d.x, d.y - 17);
   });
 
@@ -3543,19 +3155,26 @@ function renderEmergencyAlerts(alerts) {
   
   let html = '';
   alerts.forEach(alert => {
-    const urgency = alert.data.urgency || 1;
+    const d = alert.data || {};
+    const urgency = Number(d.urgency) || 1;
     const color = urgency >= 4 ? '#f43f5e' : (urgency >= 3 ? '#f59e0b' : '#3b82f6');
+    // Two producers: distress calls (category / reasoning) and the condition monitor
+    // (type / description, with machine details appended after " | Details:").
+    const title = d.category || (d.type ? String(d.type).replace(/_/g, ' ') : 'Emergency');
+    const detail = d.reasoning || String(d.description || '').split(' | Details:')[0];
+    const who = d.worker_id ? ` · ${d.worker_id}` : '';
+    const safeId = escHtml(alert.id);
     html += `
       <div class="violation-item" style="border-left: 3px solid ${color}; padding-left: 8px; margin-bottom: 8px;">
         <div style="display:flex; justify-content: space-between;">
-          <span style="font-weight:bold; color: ${color};">${alert.data.category}</span>
+          <span style="font-weight:bold; color: ${color};">${escHtml(title)}</span>
           <span style="font-size: 0.7rem; color: #888;">Urgency: ${urgency}</span>
         </div>
-        <div style="font-size: 0.8rem; margin-top: 4px;">Zone: ${alert.zone}</div>
-        <div style="font-size: 0.75rem; color: #ccc; margin-top: 2px;">${alert.data.reasoning}</div>
+        <div style="font-size: 0.8rem; margin-top: 4px;">Zone: ${escHtml(alert.zone || '—')}${escHtml(who)}</div>
+        <div style="font-size: 0.75rem; color: #ccc; margin-top: 2px;">${escHtml(detail)}</div>
         <div style="margin-top: 4px; display: flex; gap: 4px;">
-          <button onclick="updateEmergencyStatus('${alert.id}', 'Acknowledged')" style="font-size: 0.65rem; padding: 2px 6px; cursor:pointer;">Ack</button>
-          <button onclick="updateEmergencyStatus('${alert.id}', 'Resolved')" style="font-size: 0.65rem; padding: 2px 6px; cursor:pointer;">Resolve</button>
+          <button onclick="updateEmergencyStatus('${safeId}', 'Acknowledged')" style="font-size: 0.65rem; padding: 2px 6px; cursor:pointer;">Ack</button>
+          <button onclick="updateEmergencyStatus('${safeId}', 'Resolved')" style="font-size: 0.65rem; padding: 2px 6px; cursor:pointer;">Resolve</button>
         </div>
       </div>
     `;
@@ -3580,12 +3199,13 @@ async function handleAlertAudio(alert) {
   if (playedAlerts.has(alert.id)) return;
   
   // Only high urgency alerts (e.g. >= 4) trigger audio by default
-  const urgency = alert.data.urgency || 1;
+  const d = alert.data || {};
+  const urgency = Number(d.urgency) || 1;
   if (urgency >= 4 && audibleAlertsActive) {
     playedAlerts.add(alert.id);
-    
-    // Fallback text
-    const text = `Distress call detected near ${alert.zone}.`;
+
+    const what = d.category || (d.type ? String(d.type).replace(/_/g, ' ').toLowerCase() : 'Distress call');
+    const text = `${what} detected near ${alert.zone || 'an unknown zone'}${d.worker_id ? ', worker ' + d.worker_id : ''}.`;
     
     try {
       const res = await fetch('/api/tts', {
@@ -3612,60 +3232,6 @@ async function handleAlertAudio(alert) {
 
 setInterval(pollEmergencyAlerts, 2000);
 
-let activeVisionViolations = new Set();
-
-function startVisionAnalysisLoop() {
-    if (visionInterval) return;
-    visionInterval = setInterval(async () => {
-        if (!cameraActive || lastDetectedPersons.length === 0) return;
-        
-        const video = document.getElementById('camera-video');
-        const img = document.getElementById('camera-img');
-        let media = video.style.display !== 'none' ? video : img;
-        
-        if (!media) return;
-        
-        // Pick the largest person bounding box for analysis
-        const person = lastDetectedPersons.sort((a,b) => (b.bbox[2]*b.bbox[3]) - (a.bbox[2]*a.bbox[3]))[0];
-        const [bx, by, bw, bh] = person.bbox;
-        
-        const offCanvas = document.createElement('canvas');
-        offCanvas.width = bw;
-        offCanvas.height = bh;
-        const offCtx = offCanvas.getContext('2d');
-        
-        try {
-            offCtx.drawImage(media, bx, by, bw, bh, 0, 0, bw, bh);
-            const base64Image = offCanvas.toDataURL('image/jpeg', 0.5); 
-            
-            const resp = await fetch(`${API}/api/vision/analyze_worker`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ image: base64Image })
-            });
-            
-            const result = await resp.json();
-            if (result.status === "SUCCESS" && result.data.status !== "SAFE") {
-                const state = result.data.status; // e.g. "SLEEPING"
-                const reason = result.data.reason;
-                
-                // Inject the violation
-                activeVisionViolations.add({ state, reason, timestamp: Date.now() });
-            }
-        } catch(e) {
-            console.warn("Vision API skipped/failed:", e);
-        }
-    }, 5000); 
-}
-
-function stopVisionAnalysisLoop() {
-    if (visionInterval) {
-        clearInterval(visionInterval);
-        visionInterval = null;
-    }
-    activeVisionViolations.clear();
-}
-
 // ============================================================
 // YOLO v8 ADVANCED RENDERING ENGINE (Shared by Live + Video)
 // ============================================================
@@ -3680,20 +3246,34 @@ async function probeYoloAvailability() {
             const data = await r.json();
             yoloAvailable = data.engines?.yolo_detector === 'OK';
             const modelName = data.engines?.yolo_model || 'Unknown';
+            const dev = data.engines?.inference_device;
+            const devText = dev ? (dev.device.startsWith('cuda') ? `GPU · ${dev.name}` : 'CPU') : '—';
+            ['yolo-device-status', 'vid-device-status'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) { el.textContent = devText; el.title = dev ? `${dev.device}${dev.coco_model ? ' · ' + dev.coco_model : ''}` : ''; }
+            });
             if (statusEl) {
-                statusEl.textContent = yoloAvailable ? `\u2705 ${modelName}` : '\u26a0\ufe0f HSV Fallback';
-                statusEl.style.color = yoloAvailable ? '#10b981' : '#f59e0b';
+                statusEl.textContent = yoloAvailable ? modelName : 'Fallback';
+                statusEl.style.color = yoloAvailable ? 'var(--success)' : 'var(--warning)';
             }
             if (vidStatusEl) {
-                vidStatusEl.textContent = yoloAvailable ? '\u2705 YOLO Active' : '\u26a0\ufe0f Fallback';
-                vidStatusEl.style.color = yoloAvailable ? '#10b981' : '#f59e0b';
+                vidStatusEl.textContent = yoloAvailable ? 'YOLO active' : 'Fallback';
+                vidStatusEl.style.color = yoloAvailable ? 'var(--success)' : 'var(--warning)';
+            }
+            if (yoloAvailable) {
+                setAIStatus('AI Engine Ready');
+            } else if (!cocoModel && !poseModel) {
+                setAIStatus('HSV Fallback');
             }
             return yoloAvailable;
         }
     } catch (e) { /* ignore */ }
     yoloAvailable = false;
-    if (statusEl) { statusEl.textContent = '\u274c Offline'; statusEl.style.color = '#ef4444'; }
-    if (vidStatusEl) { vidStatusEl.textContent = '\u274c Offline'; vidStatusEl.style.color = '#ef4444'; }
+    if (statusEl) { statusEl.textContent = 'Offline'; statusEl.style.color = 'var(--danger)'; }
+    if (vidStatusEl) { vidStatusEl.textContent = 'Offline'; vidStatusEl.style.color = 'var(--danger)'; }
+    if (!cocoModel && !poseModel) {
+        setAIStatus('Offline Mode');
+    }
     return false;
 }
 setInterval(probeYoloAvailability, 10000);
@@ -3716,22 +3296,57 @@ window.setDetectionMode = function(mode) {
 };
 
 // --- Canvas to Base64 JPEG capture ---
-function captureFrameBase64(media) {
+// Frames go to the server at most DETECT_MAX_SIDE px on the long side. YOLO works at 640 px
+// anyway; full 4K frames only add encoding / upload / decode time (measured: ~2.4 frames/s at
+// 4096x2160 vs ~8 at 1280x720 on CPU), and fewer frames per second means fast falls are missed.
+const DETECT_MAX_SIDE = 1280;
+
+function mediaSize(media) {
+    return [media.videoWidth || media.naturalWidth || 640, media.videoHeight || media.naturalHeight || 480];
+}
+
+// Factor from the sent frame's coordinates back to the media's own coordinates (>= 1).
+function captureScale(media, maxSide = DETECT_MAX_SIDE) {
+    const [mw, mh] = mediaSize(media);
+    return Math.max(1, Math.max(mw, mh) / maxSide);
+}
+
+function captureFrameBase64(media, maxSide = DETECT_MAX_SIDE) {
     try {
+        const [mw, mh] = mediaSize(media);
+        const f = captureScale(media, maxSide);
         const offC = document.createElement('canvas');
-        const mw = media.videoWidth || media.naturalWidth || 640;
-        const mh = media.videoHeight || media.naturalHeight || 480;
-        offC.width = mw;
-        offC.height = mh;
-        offC.getContext('2d').drawImage(media, 0, 0, mw, mh);
-        return offC.toDataURL('image/jpeg', 0.7);
+        offC.width = Math.round(mw / f);
+        offC.height = Math.round(mh / f);
+        offC.getContext('2d').drawImage(media, 0, 0, offC.width, offC.height);
+        return offC.toDataURL('image/jpeg', 0.8);
     } catch(e) {
         return null;
     }
 }
 
+// Map every coordinate in a /api/detect-yolo answer from the sent frame back to media pixels.
+function rescaleDetection(response, f) {
+    if (!response || f === 1) return response;
+    const box = b => Array.isArray(b) ? b.map(v => v * f) : b;
+    (response.workers || []).forEach(w => {
+        w.bbox = box(w.bbox);
+        w.bbox_xywh = box(w.bbox_xywh);
+        if (Array.isArray(w.trail)) w.trail = w.trail.map(p => ({ x: p.x * f, y: p.y * f }));
+    });
+    (response.all_detections || []).forEach(d => { d.bbox = box(d.bbox); });
+    if (response.fire_hazard && Array.isArray(response.fire_hazard.bboxes)) {
+        response.fire_hazard.bboxes = response.fire_hazard.bboxes.map(box);
+    }
+    return response;
+}
+
 // --- YOLO Backend Inference Call ---
-async function callYoloBackend(base64Image, rules, zone, frameId) {
+// extra: { stream_id, media_time }. Each source uses its own stream_id so trackers and behaviour
+// history never mix; recorded video also sends media_time (seconds into the clip) so time-based
+// rules follow the video, not the wall clock.
+// scale: captureScale(media) of the frame that was sent; boxes come back in media pixels.
+async function callYoloBackend(base64Image, rules, zone, frameId, extra = {}, scale = 1) {
     try {
         const res = await fetch(`${API}/api/detect-yolo`, {
             method: 'POST',
@@ -3742,17 +3357,82 @@ async function callYoloBackend(base64Image, rules, zone, frameId) {
                 zone: zone,
                 frame_id: frameId,
                 apply_clahe: true,
-                clahe_clip: 2.0
+                clahe_clip: 2.0,
+                ...extra
             }),
-            signal: AbortSignal.timeout(5000)
+            signal: AbortSignal.timeout(8000)
         });
         if (res.ok) {
-            return await res.json();
+            return rescaleDetection(await res.json(), scale);
         }
         return null;
     } catch(e) {
         return null;
     }
+}
+
+// Reset one stream on the server (new camera session, new video, or a seek).
+function resetBackendStream(streamId) {
+    return fetch(`${API}/api/tracker/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stream_id: streamId })
+    }).catch(e => console.warn('Tracker reset failed:', e));
+}
+
+const EVENT_LABELS = {
+    FALL: 'Fall Detected',
+    PROLONGED_LYING: 'Worker Lying Down',
+    WORKER_DOWN: 'Worker Down',
+    POSSIBLE_SLEEPING: 'Possible Sleeping',
+    PROLONGED_IMMOBILITY: 'Unresponsive / Immobile',
+    CELL_PHONE_USE: 'Cell Phone Use',
+    ABNORMAL_POSTURE: 'Abnormal Posture',
+    FIRE_HAZARD: 'Fire / Smoke Hazard',
+};
+function eventLabel(type) {
+    return EVENT_LABELS[type] || String(type || 'Safety Alert').replace(/_/g, ' ');
+}
+
+// Every condition one /api/detect-yolo answer reports: missing PPE per worker (already smoothed
+// by the server tracker), confirmed behaviour events and confirmed fire. `key` names the ongoing
+// condition so callers can keep one record per episode.
+function collectDetectionEvents(response) {
+    const out = new Map();
+    if (!response || response.status !== 'SUCCESS') return [];
+    const byId = {};
+    (response.workers || []).forEach(w => { byId[w.worker_id] = w; });
+
+    (response.workers || []).forEach(w => {
+        const missing = w.missing_ppe || [];
+        if (w.compliant || missing.length === 0) return;
+        const key = `${w.worker_id}|PPE|${[...missing].sort().join(',')}`;
+        out.set(key, {
+            key, type: 'PPE_VIOLATION', workerId: w.worker_id, labels: missing,
+            confidence: w.confidence ?? 0, bbox: w.bbox, severity: 'VIOLATION',
+            regulations: w.regulations || [],
+            details: `${w.worker_id}: Missing ${missing.map(m => m.replace('NO-', '')).join(', ')}`,
+        });
+    });
+
+    [...(response.safety_alerts || []), ...(response.emergencies || [])].forEach(ev => {
+        const type = ev.type || ev.event_type;
+        if (!type || type === 'PPE_VIOLATION') return;
+        const workerId = ev.worker_id || 'ZONE';
+        const key = `${workerId}|${type}`;
+        if (out.has(key)) return;
+        const bbox = byId[workerId]?.bbox
+            || (type === 'FIRE_HAZARD' ? (response.fire_hazard?.bboxes || [])[0] : null)
+            || null;
+        const note = (ev.evidence || [])[0];
+        out.set(key, {
+            key, type, workerId, labels: [eventLabel(type)],
+            confidence: ev.confidence ?? 0.85, bbox, severity: ev.severity || '',
+            regulations: [],
+            details: `${workerId === 'ZONE' ? 'Zone' : workerId}: ${eventLabel(type)}${note ? ' (' + note + ')' : ''}`,
+        });
+    });
+    return [...out.values()];
 }
 
 // --- Confidence-Scaled Box Drawing ---
@@ -3761,14 +3441,12 @@ function drawConfidenceBox(ctx, x1, y1, x2, y2, confidence, isCompliant) {
     const h = y2 - y1;
     const alpha = 0.3 + (confidence * 0.7);
     const lineW = 1.5 + (confidence * 2.5);
-    const color = isCompliant ? `rgba(16, 185, 129, ${alpha})` : `rgba(239, 68, 68, ${alpha})`;
-    const glowColor = isCompliant ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+    const color = isCompliant ? `rgba(48, 164, 108, ${alpha})` : `rgba(229, 72, 77, ${alpha})`;
 
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = lineW;
-    ctx.shadowBlur = 8;
-    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 0;
 
     // Rounded corners effect via line segments at corners
     const cr = Math.min(12, w * 0.1, h * 0.1);
@@ -3944,7 +3622,7 @@ function drawWorkerBadge(ctx, x, y, workerId, confidence, engine) {
     ctx.roundRect(px, py, pillW, pillH, 9);
     ctx.fill();
 
-    ctx.strokeStyle = engine === 'yolo' ? 'rgba(0, 243, 255, 0.5)' : 'rgba(168, 85, 247, 0.5)';
+    ctx.strokeStyle = 'rgba(169, 172, 181, 0.5)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -4007,11 +3685,12 @@ function renderTrackedWorker(ctx, worker, rules, animStates, pillBadges, engine)
         riskBadges.forEach((rb, rIdx) => {
             let badgeText = '';
             let badgeColor = '#ef4444';
-            if (rb === 'FALLEN') { badgeText = '🚨 FALLEN / COLLAPSE'; badgeColor = '#ef4444'; }
-            else if (rb === 'CELL_PHONE') { badgeText = '📱 CELL PHONE IN USE'; badgeColor = '#f97316'; }
-            else if (rb === 'SLEEPING') { badgeText = '💤 SLEEPING / DROWSY'; badgeColor = '#eab308'; }
-            else if (rb === 'UNRESPONSIVE') { badgeText = '🚨 UNRESPONSIVE'; badgeColor = '#b91c1c'; }
-            else if (rb === 'IMMOBILE') { badgeText = '⚠️ IMMOBILE WORKER'; badgeColor = '#f59e0b'; }
+            if (rb === 'FALLEN') { badgeText = 'FALLEN'; badgeColor = '#e5484d'; }
+            else if (rb === 'CELL_PHONE') { badgeText = 'PHONE IN USE'; badgeColor = '#f0883e'; }
+            else if (rb === 'SLEEPING') { badgeText = 'SLEEPING'; badgeColor = '#f2b705'; }
+            else if (rb === 'UNRESPONSIVE') { badgeText = 'UNRESPONSIVE'; badgeColor = '#e5484d'; }
+            else if (rb === 'IMMOBILE') { badgeText = 'IMMOBILE'; badgeColor = '#f0883e'; }
+            else if (rb === 'DOWN') { badgeText = 'WORKER DOWN'; badgeColor = '#e5484d'; }
 
             if (badgeText) {
                 const bY = y1 - 22 - (rIdx * 22);
@@ -4068,7 +3747,7 @@ function drawFireHazard(ctx, fireHazard) {
         ctx.strokeRect(fx1, fy1, fw, fh);
         ctx.setLineDash([]);
 
-        const badgeText = `🔥 FIRE HAZARD (${(fireHazard.confidence * 100).toFixed(0)}%)`;
+        const badgeText = `FIRE HAZARD (${(fireHazard.confidence * 100).toFixed(0)}%)`;
         ctx.font = 'bold 12px Inter, sans-serif';
         const bW = ctx.measureText(badgeText).width + 16;
         ctx.fillStyle = '#dc2626';
@@ -4113,102 +3792,109 @@ let videoUploadActive = false;
 let videoFrameId = null;
 let uploadedVideoViolations = [];
 
-// Cloud Vision API Setup (Configurable via window.CLOUD_VISION_API_KEY)
+// Cloud Vision (optional, only when window.CLOUD_VISION_API_KEY is set): an informational overlay.
+// Its generic labels ("Vehicle", "Danger", ...) are not verified detections, so they never create
+// violation rows; fire is confirmed by the server's own fire detector.
 const CLOUD_VISION_API_KEY = window.CLOUD_VISION_API_KEY || '';
 let lastCloudVisionTime = 0;
-const CLOUD_VISION_INTERVAL = 2000; // run every 2 seconds
+const CLOUD_VISION_INTERVAL = 2000;
 let activeCloudDetections = { hazards: [], machinery: [], boxes: [], expiresAt: 0 };
 
-async function analyzeFrameWithCloudVision(media, videoTime) {
+async function analyzeFrameWithCloudVision(media) {
+    if (!CLOUD_VISION_API_KEY) return;
     try {
         const base64Full = captureFrameBase64(media);
         if (!base64Full) return;
-        const base64Image = base64Full.split(',')[1];
-        
         const payload = {
-            requests: [
-                {
-                    image: { content: base64Image },
-                    features: [
-                        { type: 'OBJECT_LOCALIZATION', maxResults: 10 },
-                        { type: 'LABEL_DETECTION', maxResults: 10 }
-                    ]
-                }
-            ]
+            requests: [{
+                image: { content: base64Full.split(',')[1] },
+                features: [
+                    { type: 'OBJECT_LOCALIZATION', maxResults: 10 },
+                    { type: 'LABEL_DETECTION', maxResults: 10 }
+                ]
+            }]
         };
-
         const response = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${CLOUD_VISION_API_KEY}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
-
         const result = await response.json();
-        if (!result.responses || !result.responses[0]) return;
+        const annotations = result.responses?.[0];
+        if (!annotations) return;
 
-        const annotations = result.responses[0];
         const labels = annotations.labelAnnotations || [];
         const objects = annotations.localizedObjectAnnotations || [];
-
-        const hazardKeywords = ['Fire', 'Smoke', 'Spill', 'Hazard', 'Debris', 'Danger'];
-        let detectedHazards = [];
-        labels.forEach(label => {
-            if (hazardKeywords.some(hk => label.description.toLowerCase().includes(hk.toLowerCase())) && label.score > 0.6) {
-                detectedHazards.push(label.description);
-            }
-        });
-
-        const heavyMachineryKeywords = ['Excavator', 'Bulldozer', 'Crane', 'Forklift', 'Truck', 'Vehicle', 'Heavy Equipment'];
-        let detectedMachinery = [];
-        let machineryBboxes = [];
-        objects.forEach(obj => {
-            if (heavyMachineryKeywords.some(hm => obj.name.toLowerCase().includes(hm.toLowerCase())) && obj.score > 0.5) {
-                detectedMachinery.push(obj.name);
-                if (obj.boundingPoly && obj.boundingPoly.normalizedVertices) {
-                    machineryBboxes.push(obj.boundingPoly.normalizedVertices);
-                }
-            }
-        });
-
-        if (detectedMachinery.length > 0 || detectedHazards.length > 0) {
-            activeCloudDetections = {
-                hazards: detectedHazards,
-                machinery: detectedMachinery,
-                boxes: machineryBboxes,
-                expiresAt: Date.now() + 2500
-            };
-        }
-
-        if (detectedHazards.length > 0) {
-            const currentViol = uploadedVideoViolations.find(v => Math.abs(v.time - videoTime) < 2.0 && v.missing.includes('Environmental Hazard'));
-            if (!currentViol) {
-                uploadedVideoViolations.push({
-                    time: videoTime,
-                    missing: ['Environmental Hazard'],
-                    conf: labels.find(l => detectedHazards.includes(l.description))?.score || 0.9,
-                    details: `☁️ Cloud AI: ${detectedHazards.join(', ')}`,
-                    isCloud: true
-                });
-                renderVideoViolations();
-            }
-        }
-
-        if (detectedMachinery.length > 0) {
-            const currentViol = uploadedVideoViolations.find(v => Math.abs(v.time - videoTime) < 2.0 && v.missing.includes('Machinery Proximity'));
-            if (!currentViol) {
-                uploadedVideoViolations.push({
-                    time: videoTime,
-                    missing: ['Machinery Proximity'],
-                    conf: objects.find(o => detectedMachinery.includes(o.name))?.score || 0.9,
-                    details: `☁️ Cloud AI: ${detectedMachinery.join(', ')} in operation`,
-                    isCloud: true
-                });
-                renderVideoViolations();
-            }
-        }
+        const hazards = labels
+            .filter(l => ['fire', 'smoke', 'spill'].some(k => l.description.toLowerCase().includes(k)) && l.score > 0.75)
+            .map(l => l.description);
+        const machineryObjs = objects.filter(o =>
+            ['excavator', 'bulldozer', 'crane', 'forklift', 'heavy equipment'].some(k => o.name.toLowerCase().includes(k)) && o.score > 0.6);
+        activeCloudDetections = {
+            hazards,
+            machinery: machineryObjs.map(o => o.name),
+            boxes: machineryObjs.map(o => o.boundingPoly?.normalizedVertices).filter(Boolean),
+            expiresAt: Date.now() + 2500
+        };
     } catch (e) {
         console.warn('Cloud Vision API error:', e);
     }
+}
+
+// Recorded video is its own server stream. Frames carry media_time so falls, sleeping and
+// immobility are timed on the video, and a seek restarts the stream instead of mixing history.
+const VIDEO_STREAM_ID = 'video-upload';
+const VIDEO_EPISODE_GAP_S = 3.0;      // same condition within 3 s of video extends one row
+const VIDEO_RESULT_MAX_AGE_S = 1.0;   // do not draw an answer for a frame more than 1 s away
+let videoStreamGeneration = 0;        // bumped on new file / seek; late answers are dropped
+let videoResponseMediaTime = null;
+
+function restartVideoStream() {
+    videoStreamGeneration++;
+    videoTrackedWorkersCache = [];
+    videoLastYoloResponse = null;
+    videoResponseMediaTime = null;
+    videoWorkerAnimationStates = {};
+    return resetBackendStream(VIDEO_STREAM_ID);
+}
+
+function videoRisk(ev) {
+    if (ev.type === 'PPE_VIOLATION') {
+        return ev.labels.some(l => /hard ?hat|vest/i.test(l)) ? 'HIGH' : 'MEDIUM';
+    }
+    return ['EMERGENCY', 'CRITICAL'].includes(String(ev.severity).toUpperCase()) ? 'CRITICAL' : 'HIGH';
+}
+
+// One row per episode: the same worker + condition seen again within VIDEO_EPISODE_GAP_S of an
+// existing row (also after seeking back over it) extends that row instead of adding a new one.
+function recordVideoEvents(response, mediaTime) {
+    let changed = false;
+    collectDetectionEvents(response).forEach(ev => {
+        const row = uploadedVideoViolations.find(v => v.key === ev.key
+            && mediaTime >= v.time - VIDEO_EPISODE_GAP_S && mediaTime <= v.end + VIDEO_EPISODE_GAP_S);
+        if (row) {
+            if (mediaTime < row.time) { row.time = mediaTime; changed = true; }
+            if (mediaTime > row.end) { row.end = mediaTime; changed = true; }
+            row.conf = Math.max(row.conf, ev.confidence);
+            return;
+        }
+        uploadedVideoViolations.push({
+            id: `V-${ev.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            key: ev.key,
+            time: mediaTime,
+            end: mediaTime,
+            worker_id: ev.workerId === 'ZONE' ? 'Zone' : ev.workerId,
+            type: ev.type,
+            missing: ev.labels,
+            conf: ev.confidence,
+            risk: videoRisk(ev),
+            regulations: ev.regulations,
+            details: ev.details,
+            isYolo: true
+        });
+        changed = true;
+    });
+    if (changed) renderVideoViolations();
 }
 
 function setupVideoUpload() {
@@ -4222,18 +3908,19 @@ function setupVideoUpload() {
         const videoUrl = URL.createObjectURL(file);
         const video = document.getElementById('uploaded-video');
         const placeholder = document.getElementById('video-placeholder');
-        
+
         video.src = videoUrl;
         video.style.display = 'block';
         if (placeholder) placeholder.style.display = 'none';
 
-        // Reset state and tracker
-        fetch('/api/tracker/reset', { method: 'POST' }).catch(e => console.warn(e));
+        // New clip: fresh server stream (other streams such as the live camera are untouched).
+        restartVideoStream();
         uploadedVideoViolations = [];
-        videoTrackedWorkersCache = [];
-        videoLastYoloResponse = null;
         videoYoloFrameCounter = 0;
         renderVideoViolations();
+
+        // Jumping to another point in the clip restarts tracking and behaviour timing.
+        video.onseeking = () => { restartVideoStream(); };
 
         video.onloadeddata = () => {
             const canvas = document.getElementById('uploaded-video-canvas');
@@ -4245,8 +3932,7 @@ function setupVideoUpload() {
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
             videoUploadActive = true;
-            
-            // Show and set up timeline
+
             const tContainer = document.getElementById('video-timeline-container');
             const tDuration = document.getElementById('timeline-duration');
             if (tContainer && video.duration) {
@@ -4254,44 +3940,33 @@ function setupVideoUpload() {
                 tDuration.textContent = formatTime(video.duration);
             }
 
-        // Update progress bar
-        video.ontimeupdate = () => {
-            const progress = document.getElementById('video-timeline-progress');
-            if (progress && video.duration) {
-                progress.style.width = (video.currentTime / video.duration * 100) + '%';
-            }
-        };
-
-        // Timeline scrub click handler
-        const tTrack = document.getElementById('video-timeline-track');
-        if (tTrack) {
-            tTrack.onclick = (e) => {
-                if (!video.duration) return;
-                const rect = tTrack.getBoundingClientRect();
-                const pos = (e.clientX - rect.left) / rect.width;
-                video.currentTime = pos * video.duration;
+            video.ontimeupdate = () => {
+                const progress = document.getElementById('video-timeline-progress');
+                if (progress && video.duration) {
+                    progress.style.width = (video.currentTime / video.duration * 100) + '%';
+                }
             };
-        }
-            // Start analysis loop when video plays
+
+            const tTrack = document.getElementById('video-timeline-track');
+            if (tTrack) {
+                tTrack.onclick = (ev) => {
+                    if (!video.duration) return;
+                    const rect = tTrack.getBoundingClientRect();
+                    video.currentTime = ((ev.clientX - rect.left) / rect.width) * video.duration;
+                };
+            }
+
             video.onplay = () => {
                 videoUploadActive = true;
                 if (!videoFrameId) runVideoDetectionLoop();
             };
-            
-            // Pause analysis loop when video is paused
-            video.onpause = () => {
-                videoUploadActive = false;
-            };
-            
-            video.onended = () => {
-                videoUploadActive = false;
-            };
+            video.onpause = () => { videoUploadActive = false; };
+            video.onended = () => { videoUploadActive = false; };
         };
     });
 }
 
 async function runVideoDetectionLoop() {
-    // Stop completely if no video is loaded/playing
     if (!videoUploadActive) {
         videoFrameId = null;
         return;
@@ -4299,299 +3974,88 @@ async function runVideoDetectionLoop() {
 
     const video = document.getElementById('uploaded-video');
     const canvas = document.getElementById('uploaded-video-canvas');
-
-    // Keep loop alive even when paused (so it restarts on play)
     if (!video || !canvas || video.paused || video.ended) {
         videoFrameId = requestAnimationFrame(runVideoDetectionLoop);
         return;
     }
 
-    const toggle = document.getElementById('toggle-video-analysis');
-    if (!toggle || !toggle.checked) {
-        // Loop alive but detection disabled — draw nothing, update stats to 0
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        videoFrameId = requestAnimationFrame(runVideoDetectionLoop);
-        return;
-    }
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const now = Date.now();
-    if (now - lastCloudVisionTime > CLOUD_VISION_INTERVAL) {
-        lastCloudVisionTime = now;
-        analyzeFrameWithCloudVision(video, video.currentTime);
+    const toggle = document.getElementById('toggle-video-analysis');
+    if (!toggle || !toggle.checked) {
+        videoFrameId = requestAnimationFrame(runVideoDetectionLoop);
+        return;
+    }
+
+    if (CLOUD_VISION_API_KEY && Date.now() - lastCloudVisionTime > CLOUD_VISION_INTERVAL) {
+        lastCloudVisionTime = Date.now();
+        analyzeFrameWithCloudVision(video);
     }
 
     const rules = getCurrentRules('-vid');
     const useYolo = shouldUseYolo();
-    videoYoloFrameCounter++;
-
-    let violCount = 0;
-    let totalPersons = 0;
     const pillBadges = [];
 
-    // ─── YOLO Path ───────────────────────────────────────
-    // Run YOLO every 3 frames for smoother video tracking (faster than live CCTV)
-    if (useYolo && (videoYoloFrameCounter % 3 === 0) && !videoYoloPending) {
-        videoYoloPending = true;
+    // One request in flight at a time; the answer is tied to the video time of its frame.
+    if (useYolo && !videoYoloPending && video.readyState >= 2 && !video.seeking) {
+        const mediaTime = video.currentTime;
         const base64 = captureFrameBase64(video);
         if (base64) {
-            const response = await callYoloBackend(base64, rules, 'Video Upload', videoYoloFrameCounter);
-            if (response && response.status === 'SUCCESS') {
-                videoLastYoloResponse = response;
-                videoTrackedWorkersCache = response.workers || [];
-            }
+            videoYoloPending = true;
+            const generation = videoStreamGeneration;
+            callYoloBackend(base64, rules, 'Video Upload', ++videoYoloFrameCounter,
+                { stream_id: VIDEO_STREAM_ID, media_time: mediaTime }, captureScale(video))
+                .then(response => {
+                    if (generation !== videoStreamGeneration) return;  // clip changed or seeked meanwhile
+                    if (!response || response.status !== 'SUCCESS') return;
+                    videoLastYoloResponse = response;
+                    videoTrackedWorkersCache = response.workers || [];
+                    videoResponseMediaTime = mediaTime;
+                    recordVideoEvents(response, mediaTime);
+                })
+                .finally(() => { videoYoloPending = false; });
         }
-        videoYoloPending = false;
     }
 
-    if (useYolo) {
-        // Always update totalPersons from YOLO (even if 0)
+    const backendFresh = useYolo && videoLastYoloResponse && videoResponseMediaTime !== null
+        && Math.abs(video.currentTime - videoResponseMediaTime) <= VIDEO_RESULT_MAX_AGE_S;
+    let totalPersons = 0;
+
+    if (backendFresh) {
         totalPersons = videoTrackedWorkersCache.length;
-        if (videoTrackedWorkersCache.length > 0) {
-            if (videoLastYoloResponse?.fire_hazard) {
-                drawFireHazard(ctx, videoLastYoloResponse.fire_hazard);
-            }
-            const workers = videoTrackedWorkersCache;
-            workers.forEach(worker => {
-                const isViol = renderTrackedWorker(ctx, worker, rules, videoWorkerAnimationStates, pillBadges, videoLastYoloResponse?.engine || 'yolo');
-                if (isViol) {
-                    violCount++;
-                    // Record video violation with debounce
-                    const currentTime = video.currentTime;
-                    const lastViol = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 1.5 && v.missing.join() === worker.missing_ppe.join());
-                    if (!lastViol && worker.missing_ppe.length > 0) {
-                        uploadedVideoViolations.push({
-                            id: `V-VID-${Date.now()}-${Math.floor(Math.random()*1000)}`,
-                            time: currentTime,
-                            worker_id: worker.worker_id || 'Unknown',
-                            missing: worker.missing_ppe,
-                            conf: worker.confidence,
-                            risk: worker.risk_level || 'HIGH',
-                            regulations: worker.regulations || [],
-                            details: `${worker.worker_id || 'Worker'}: Missing ${worker.missing_ppe.map(m=>m.replace('NO-','')).join(', ')}`,
-                            isYolo: true
-                        });
-                        renderVideoViolations();
-                    }
-
-                    // Record behavioral risk events (Fall, Phone, Sleep, Unresponsive)
-                    if (worker.behavior_events && worker.behavior_events.length > 0) {
-                        worker.behavior_events.forEach(bEv => {
-                            const bTitle = bEv.title || bEv.type;
-                            const lastBehav = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 2.0 && v.type === bEv.type);
-                            if (!lastBehav) {
-                                uploadedVideoViolations.push({
-                                    id: `V-BEHAV-${Date.now()}-${Math.floor(Math.random()*1000)}`,
-                                    time: currentTime,
-                                    worker_id: worker.worker_id || 'Unknown',
-                                    type: bEv.type,
-                                    missing: [bTitle],
-                                    conf: bEv.confidence || 0.85,
-                                    risk: bEv.severity === 'EMERGENCY' ? 'CRITICAL' : 'HIGH',
-                                    regulations: [],
-                                    details: `${worker.worker_id || 'Worker'}: ${bTitle}`,
-                                    isYolo: true
-                                });
-                                renderVideoViolations();
-                            }
-                        });
-                    }
-                }
-            });
-        }
-    }
-    // ─── COCO-SSD Fallback & Advanced Behaviors ──────────────────────────
-    let preds = [];
-    if (cocoModel) {
-        try { preds = await cocoModel.detect(video); } catch(e) { }
-    }
-
-    const sensitivity = 0.4;
-    const persons = preds.filter(p => p.class === 'person' && p.score >= sensitivity);
-    if (!useYolo) totalPersons = persons.length;
-    const vidStatPersonsEl = document.getElementById('vid-stat-persons');
-    if (vidStatPersonsEl) {
-        vidStatPersonsEl.textContent = totalPersons;
-    }
-    // const now = Date.now(); (already declared above)
-    const personCenters = [];
-
-    persons.forEach((pred, idx) => {
-        const [bx, by, bw, bh] = pred.bbox;
-        const missing = [];
-        const cx = bx + bw / 2, cy = by + bh / 2;
-        personCenters.push({ x: cx, y: cy, w: bw, h: bh, pred, idx });
-
-        // Advanced Behaviors
-        // Track movement for idle and fall detection
-        videoMovementPoints.push({ x: cx, y: cy, h: bh, t: now, idx });
-        if (videoMovementPoints.length > 200) videoMovementPoints.shift();
-
-        // Lying down / Fall detection
-        const aspectRatio = bw / bh;
-        if (aspectRatio > 1.6 && bh > 30) {
-            missing.push('Fallen / Lying Down');
-        }
-
-        // Idle Worker
-        const history = videoMovementPoints.filter(p => Math.abs(p.x - cx) < 80 && Math.abs(p.y - cy) < 80);
-        const idleHistory = history.filter(p => now - p.t < 12000 && now - p.t > 2000);
-        if (idleHistory.length > 15) {
-            const maxDrift = Math.max(...idleHistory.map(p => Math.sqrt((p.x - cx) ** 2 + (p.y - cy) ** 2)));
-            if (maxDrift < 25) {
-                missing.push('Idle Worker');
-            }
-        }
-
-        // Fallen Worker
-        const fallHistory = history.filter(p => now - p.t > 1500 && now - p.t < 3000);
-        const oldH = fallHistory.length > 0 ? fallHistory[0] : null;
-        if (oldH && (oldH.h / bh) > 1.8 && bh > 30) {
-            missing.push('Fallen Worker');
-        }
-
-        if (!useYolo) {
-            // COCO-SSD often returns boxes that cut off the head, so we expand the regions upwards slightly
-            const hasHardhat = rules.hardhat ? analyzeZone(video, bx, Math.max(0, by - bh * 0.05), bw, bh * 0.12, 'hardhat') : true;
-            const hasVest = rules.vest ? analyzeZone(video, bx, by + bh * 0.20, bw, bh * 0.65, 'vest') : true;
-            const hasMask = rules.mask ? analyzeZone(video, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.30, 'mask') : true;
-            const hasGlasses = rules.glasses ? analyzeZone(video, bx + bw * 0.15, Math.max(0, by - bh * 0.05), bw * 0.70, bh * 0.25, 'glasses') : true;
-
-            if (rules.hardhat && !hasHardhat) missing.push('Hard Hat');
-            if (rules.vest && !hasVest) missing.push('Safety Vest');
-            if (rules.mask && !hasMask) missing.push('Face Mask');
-            if (rules.glasses && !hasGlasses) missing.push('Safety Glasses');
-        }
-
-        if (!useYolo || missing.length > 0) {
-            const fakeWorker = {
-                bbox: [bx, by, bx + bw, by + bh],
-                confidence: pred.score,
-                compliant: missing.length === 0,
-                missing_ppe: missing.map(m => 'NO-' + m.replace(/ /g, '')),
-                worker_id: `P-${idx + 1}`,
-                compliance_score: missing.length === 0 ? 100 : 0,
-                ppe_status: {},
-                trail: null,
-                just_violated: false,
-                just_compliant: false
-            };
-            
-            if (!useYolo) {
-                const isViol = renderTrackedWorker(ctx, fakeWorker, rules, videoWorkerAnimationStates, pillBadges, 'coco');
-            } else if (missing.length > 0) {
-                // If YOLO is rendering the person, we still render a quick box for the behavioral alert
-                ctx.strokeStyle = '#ef4444';
-                ctx.lineWidth = 2;
-                ctx.strokeRect(bx, by, bw, bh);
-                ctx.fillStyle = '#ef4444';
-                ctx.fillRect(bx, by - 18, bw, 18);
-                ctx.fillStyle = '#fff';
-                ctx.font = 'bold 10px Inter';
-                ctx.fillText(missing[0], bx + 4, by - 5);
-            }
-
-            if (missing.length > 0) {
-                violCount++;
-                const currentTime = video.currentTime;
-                const missingMapped = missing.map(m => 'NO-' + m.replace(/ /g, ''));
-                const lastViol = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 1.0 && v.missing.join() === missingMapped.join());
-                if (!lastViol) {
-                    uploadedVideoViolations.push({
-                        id: `V-VID-${Date.now()}-${Math.floor(Math.random()*1000)}`,
-                        time: currentTime,
-                        worker_id: fakeWorker.worker_id,
-                        missing: missingMapped,
-                        conf: pred.score,
-                        risk: 'HIGH',
-                        regulations: [],
-                        details: `Behavior/PPE: ${missing.join(', ')}`,
-                        isYolo: false
-                    });
-                    renderVideoViolations();
-                }
-            }
-        }
-    });
-
-    // Vehicle Proximity
-    const vehicles = preds.filter(p => ['car', 'truck', 'bus', 'motorcycle'].includes(p.class) && p.score >= 0.5);
-    vehicles.forEach(veh => {
-        const [vx, vy, vw, vh] = veh.bbox;
-        const vcx = vx + vw/2, vcy = vy + vh/2;
-        let dangerWorker = null;
-        persons.forEach(p => {
-            const [px, py, pw, ph] = p.bbox;
-            const pcx = px + pw/2, pcy = py + ph/2;
-            const dist = Math.sqrt((vcx - pcx) ** 2 + (vcy - pcy) ** 2);
-            if (dist < (vw + pw) / 1.5) dangerWorker = {px, py, pcx, pcy};
+        videoTrackedWorkersCache.forEach(worker => {
+            renderTrackedWorker(ctx, worker, rules, videoWorkerAnimationStates, pillBadges, videoLastYoloResponse.engine || 'yolo');
         });
-        if (dangerWorker) {
-            ctx.strokeStyle = '#ef4444';
-            ctx.lineWidth = 3;
-            ctx.strokeRect(vx, vy, vw, vh);
-            ctx.fillStyle = '#ef4444';
-            ctx.fillRect(vx, vy, 140, 18);
-            ctx.fillStyle = '#fff';
-            ctx.font = 'bold 10px Inter';
-            ctx.fillText('🚛 VEHICLE PROXIMITY', vx + 4, vy + 3);
-            
-            const currentTime = video.currentTime;
-            const lastViol = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 1.0 && v.missing.includes('NO-VehicleProximity'));
-            if (!lastViol) {
-                uploadedVideoViolations.push({
-                    id: `V-VID-${Date.now()}-${Math.floor(Math.random()*1000)}`,
-                    time: currentTime,
-                    worker_id: 'Vehicle',
-                    missing: ['NO-VehicleProximity'],
-                    conf: veh.score,
-                    risk: 'CRITICAL',
-                    regulations: [],
-                    details: `Vehicle Proximity Alert`,
-                    isYolo: false
-                });
-                renderVideoViolations();
-            }
+        if (videoLastYoloResponse.fire_hazard?.has_fire) drawFireHazard(ctx, videoLastYoloResponse.fire_hazard);
+    } else if (!useYolo) {
+        // Browser preview only: people are outlined, no PPE / behaviour verdicts.
+        let preds = [];
+        if (cocoModel) {
+            try { preds = await cocoModel.detect(video); } catch (e) { }
         }
-    });
+        const persons = preds.filter(p => p.class === 'person' && p.score >= 0.5);
+        persons.forEach(p => {
+            const [bx, by, bw, bh] = p.bbox;
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(bx, by, bw, bh);
+        });
+        totalPersons = persons.length;
+        drawEngineNotice(ctx, canvas, 'Browser preview: PPE & safety checks need the YOLO engine');
+    } else if (!videoLastYoloResponse) {
+        drawEngineNotice(ctx, canvas, 'Analysing with the detection server...');
+    }
 
-    // Cell Phone Use
-    const phones = preds.filter(p => p.class === 'cell phone' && p.score >= 0.45);
-    phones.forEach(phone => {
-        const currentTime = video.currentTime;
-        const lastViol = uploadedVideoViolations.find(v => Math.abs(v.time - currentTime) < 1.0 && v.missing.includes('NO-CellPhoneUse'));
-        if (!lastViol) {
-            uploadedVideoViolations.push({
-                id: `V-VID-${Date.now()}-${Math.floor(Math.random()*1000)}`,
-                time: currentTime,
-                worker_id: 'Person',
-                missing: ['NO-CellPhoneUse'],
-                conf: phone.score,
-                risk: 'HIGH',
-                regulations: [],
-                details: `Cell Phone Use Detected`,
-                isYolo: false
-            });
-            renderVideoViolations();
-        }
-    });
-
-    // Draw Cloud Vision Detections overlay
     if (Date.now() < activeCloudDetections.expiresAt) {
         activeCloudDetections.boxes.forEach(vertices => {
             if (vertices.length < 4) return;
-            const vx = vertices[0].x || 0;
-            const vy = vertices[0].y || 0;
-            const vx2 = vertices[1].x || 0;
-            const vy3 = vertices[2].y || 0;
-            const x = vx * canvas.width;
-            const y = vy * canvas.height;
-            const w = (vx2 - vx) * canvas.width;
-            const h = (vy3 - vy) * canvas.height;
+            const x = (vertices[0].x || 0) * canvas.width;
+            const y = (vertices[0].y || 0) * canvas.height;
+            const w = ((vertices[1].x || 0) - (vertices[0].x || 0)) * canvas.width;
+            const h = ((vertices[2].y || 0) - (vertices[0].y || 0)) * canvas.height;
             ctx.strokeStyle = '#f97316';
-            ctx.lineWidth = 3;
+            ctx.lineWidth = 2;
             ctx.setLineDash([5, 5]);
             ctx.strokeRect(x, y, w, h);
             ctx.setLineDash([]);
@@ -4600,39 +4064,21 @@ async function runVideoDetectionLoop() {
             ctx.fillStyle = '#ffffff';
             ctx.font = 'bold 11px Inter';
             ctx.textBaseline = 'top';
-            ctx.fillText('\u2601\ufe0f Cloud AI: Machinery', x + 5, Math.max(0, y - 16));
+            ctx.fillText('Cloud AI: machinery', x + 5, Math.max(0, y - 16));
         });
         if (activeCloudDetections.hazards.length > 0) {
-            ctx.fillStyle = 'rgba(239, 68, 68, 0.9)';
-            ctx.fillRect(0, 0, canvas.width, 36);
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 16px Inter';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`\u2601\ufe0f CLOUD AI ALERT: ${activeCloudDetections.hazards.join(', ').toUpperCase()}`, 15, 18);
+            drawEngineNotice(ctx, canvas, `Cloud AI (unverified): ${activeCloudDetections.hazards.join(', ')}`);
         }
     }
 
-    // Engine indicator badge on canvas
-    const engineLabel = useYolo && videoTrackedWorkersCache.length > 0 ? '\u26a1 YOLO v8 + ByteTrack' : '\ud83d\udd0d COCO-SSD + HSV';
-    ctx.save();
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.beginPath();
-    ctx.roundRect(canvas.width - 170, 8, 162, 22, 6);
-    ctx.fill();
-    ctx.fillStyle = useYolo ? '#00f3ff' : '#a78bfa';
-    ctx.font = 'bold 10px Inter';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(engineLabel, canvas.width - 14, 19);
-    ctx.restore();
+    drawEngineBadge(ctx, canvas, backendFresh);
 
-    // Update stats
     const statPersons = document.getElementById('vid-stat-persons');
     if (statPersons) statPersons.textContent = totalPersons;
     const statViolations = document.getElementById('vid-stat-violations');
     if (statViolations) statViolations.textContent = uploadedVideoViolations.length;
 
-    await new Promise(r => setTimeout(r, 60));
+    await new Promise(r => setTimeout(r, 30));
     videoFrameId = requestAnimationFrame(runVideoDetectionLoop);
 }
 
@@ -4657,7 +4103,11 @@ function renderVideoViolations() {
     tbody.innerHTML = sorted.map(v => {
         // Build regulations string or default if empty
         let regText = 'OSHA 1910.132 (General PPE)';
-        if (v.regulations && v.regulations.length > 0 && v.regulations[0].content) {
+        if (v.type === 'FIRE_HAZARD') {
+            regText = 'OSHA 1910.157 - Fire Protection';
+        } else if (v.type && v.type !== 'PPE_VIOLATION') {
+            regText = 'OSH Act 5(a)(1) - General Duty';
+        } else if (v.regulations && v.regulations.length > 0 && v.regulations[0].content) {
             regText = v.regulations[0].content.split('\\n')[0].substring(0, 45) + '...';
         } else {
             if (v.missing.some(m => m.toLowerCase().includes('hardhat'))) regText = 'OSHA 1910.135 - Head Protection';
@@ -4666,26 +4116,26 @@ function renderVideoViolations() {
         }
         
         return `
-        <tr style="cursor: pointer; ${v.isCloud ? 'background-color: rgba(168, 85, 247, 0.1); border-left: 3px solid #a855f7;' : 'border-left: 3px solid #f43f5e;'}" onclick="jumpToVideoTime(${v.time})">
+        <tr style="cursor: pointer; ${v.isCloud ? 'box-shadow: inset 2px 0 0 #f0883e;' : 'box-shadow: inset 2px 0 0 #e5484d;'}" onclick="jumpToVideoTime(${v.time})">
             <td>
                 <div style="font-family: monospace; font-weight: bold; color: var(--cyan); display: flex; align-items: center; gap: 4px;">
                     <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                    ${formatTime(v.time)}
+                    ${formatTime(v.time)}${(v.end ?? v.time) - v.time >= 1 ? '&ndash;' + formatTime(v.end) : ''}
                 </div>
             </td>
             <td>
-                <span class="badge ${v.isCloud ? 'warning-badge' : 'danger-badge'}" style="${v.isCloud ? 'background: #a855f7; color: white;' : ''}">
-                    ${v.missing.map(m => m.replace('NO-', '')).join(', ')}
+                <span class="badge ${v.isCloud ? 'warning-badge' : 'danger-badge'}" >
+                    ${escHtml(v.missing.map(m => m.replace('NO-', '')).join(', '))}
                 </span>
-                <div style="font-size: 0.6rem; color: #94a3b8; margin-top: 4px; font-family: monospace;">${regText}</div>
+                <div style="font-size: 0.6rem; color: #94a3b8; margin-top: 4px; font-family: monospace;">${escHtml(regText)}</div>
             </td>
             <td>
                 <div style="font-weight: 600;">${(v.conf * 100).toFixed(1)}%</div>
-                <div style="font-size: 0.65rem; color: #64748b;">${v.worker_id || ''}</div>
+                <div style="font-size: 0.65rem; color: #64748b;">${escHtml(v.worker_id || '')}</div>
             </td>
             <td>
-                <div style="font-size: 0.8rem; margin-bottom: 4px;">${v.details}</div>
-                <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); showVideoViolationModal('${v.id}')" style="font-size: 0.65rem; padding: 2px 8px;">Inspect</button>
+                <div style="font-size: 0.8rem; margin-bottom: 4px;">${escHtml(v.details)}</div>
+                <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); showVideoViolationModal('${escHtml(v.id)}')" style="font-size: 0.65rem; padding: 2px 8px;">Inspect</button>
             </td>
         </tr>
     `}).join('');
@@ -4712,6 +4162,8 @@ function renderVideoViolations() {
             else if (v.type === 'CELL_PHONE_USE') markerColor = '#f97316';
             else if (v.type === 'POSSIBLE_SLEEPING') markerColor = '#eab308';
             else if (v.type === 'FIRE_HAZARD') markerColor = '#dc2626';
+            else if (v.type === 'WORKER_DOWN' || v.type === 'PROLONGED_LYING') markerColor = '#ef4444';
+            else if (v.type === 'PPE_VIOLATION') markerColor = '#f43f5e';
             m.style.background = markerColor;
             m.style.boxShadow = `0 0 6px ${markerColor}`;
             m.style.cursor = 'pointer';
@@ -4810,9 +4262,9 @@ async function generateVideoAIReport() {
     }
     const resContainer = document.getElementById('modal-investigate-result-container') || document.getElementById('investigate-result-container');
     if (resContainer) resContainer.style.display = 'block';
-    const resEl = document.getElementById('investigate-result');
-    if (resEl) resEl.innerHTML = '<div style="color:var(--cyan); font-weight:bold;">⚡ Generating Deep AI Executive Report via Groq / RAG Engine...</div>';
-    const rawEl = document.getElementById('investigate-raw-result');
+    const resEl = document.getElementById('modal-investigate-result');
+    if (resEl) resEl.innerHTML = '<div style="color:var(--text-secondary);">Generating report…</div>';
+    const rawEl = document.getElementById('modal-investigate-raw-result');
     if (rawEl) rawEl.innerText = '';
 
     try {
@@ -4937,42 +4389,50 @@ window.setupInvestigator();
 // ===========================
 // DATABASE INTEGRATION (PHASE 1)
 // ===========================
+// Events persisted in the SQLite event store, shown alongside live-session violations.
+var dbViolationRows = [];  // var: read by renderViolationsTable(), which can run before this line executes
+
+function escHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function dbEventToViolationRow(ev) {
+  // EventStore schema: { id, event_type, created_at (epoch s), start_t, zone, severity, confidence, track_ids, description }
+  const ts = new Date((ev.created_at || 0) * 1000);
+  const conf = typeof ev.confidence === 'number' ? (ev.confidence * 100).toFixed(1) + '%' : 'N/A';
+  return {
+    id: 'db-' + ev.id,
+    eventId: ev.id,
+    fromDb: true,
+    ts: ev.created_at || 0,
+    date: ts.toISOString().slice(0, 10),
+    time: ts.toLocaleTimeString(),
+    camZone: ev.zone || (ev.video_id ? 'Video Upload' : 'Live Camera'),
+    subject: (ev.track_ids || []).join(', ') || 'Unknown',
+    violations: [ev.event_type || 'EVENT'],
+    details: ev.description || '',
+    confidence: conf,
+    severity: ev.severity || '',
+    imageSrc: '',
+  };
+}
+
 async function loadDatabaseViolations() {
-  const tbody = document.querySelector('#violations-table tbody');
-  if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center">Loading events from database...</td></tr>';
-  
   try {
-    const res = await fetch('/api/v1/events/events?limit=50');
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    
-    document.getElementById('viol-count-label').textContent = `${data.length} records`;
-    
-    if (data.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center">No events recorded in database yet.</td></tr>';
-      return;
+    const res = await fetch('/api/v1/events/events?limit=200');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || res.statusText);
     }
-    
-    tbody.innerHTML = data.map((v, i) => {
-      const ts = new Date(v.timestamp);
-      return `
-        <tr>
-            <td>${i+1}</td>
-            <td>${ts.toLocaleDateString()}</td>
-            <td>${ts.toLocaleTimeString()}</td>
-            <td><span class="badge ${v.type.includes('FALL') ? 'danger-badge' : 'warning-badge'}">${v.type}</span></td>
-            <td>${v.worker_id || 'Unknown'}</td>
-            <td>${v.confidence ? (v.confidence * 100).toFixed(1) + '%' : 'N/A'}</td>
-            <td>
-                <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); triggerInvestigator('${v.id}', '${v.type}')" style="font-size: 0.65rem; padding: 2px 8px;">Investigate</button>
-            </td>
-        </tr>
-      `;
-    }).join('');
+    const data = await res.json();
+    dbViolationRows = (data.events || []).map(dbEventToViolationRow);
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:#ef4444;">Error loading events: ${err.message}</td></tr>`;
+    console.warn('Event store unavailable:', err.message);
+    dbViolationRows = [];
   }
+  renderViolationsTable();
+  renderRecentViolations();
+  updateViolationNav();
 }
 
 window.triggerInvestigator = function(eventId, type) {
@@ -4994,22 +4454,41 @@ window.compileNlRule = async function() {
     const input = document.getElementById('nl-rule-input').value.trim();
     const output = document.getElementById('compiled-rule-output');
     if (!input) return;
-    
-    output.innerText = "Compiling into Python AST via LLM...";
+    const btn = document.getElementById('btn-compile-rule');
+    if (btn) btn.disabled = true;
+
+    // 1. Natural language -> validated rule (DSL JSON the rule engine can evaluate)
+    output.innerText = "Compiling rule...";
     try {
-        const res = await fetch('/api/v1/rules/compile', {
+        const res = await fetch('/api/rules/compile', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rule_text: input })
+            body: JSON.stringify({ natural_language: input })
         });
         const data = await res.json();
-        if (res.ok) {
-            output.innerText = data.compiled_code;
+        if (!res.ok || !data.rule_json) throw new Error(data.detail || 'Compilation failed');
+        const ruleText = JSON.stringify(data.rule_json, null, 2);
+        output.innerText = ruleText + "\n\n// Backtesting against analysed ground-truth clips...";
+
+        // 2. Backtest on stored scene frames of the labelled clips
+        const bt = await fetch('/api/rules/backtest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data.rule_json)
+        });
+        const btData = await bt.json();
+        if (bt.ok && btData.stats) {
+            const s = btData.stats;
+            output.innerText = ruleText +
+                `\n\n// Backtest: precision ${(s.precision * 100).toFixed(0)}%, recall ${(s.recall * 100).toFixed(0)}%` +
+                ` (TP ${s.true_positives}, FP ${s.false_positives}, FN ${s.false_negatives}; ${s.clips_evaluated} clip(s) evaluated)`;
         } else {
-            output.innerText = "Error: " + data.detail;
+            output.innerText = ruleText + "\n\n// Backtest not available: " + (btData.detail || bt.statusText);
         }
     } catch (e) {
-        output.innerText = "Failed to connect to Compiler Engine: " + e.message;
+        output.innerText = "Error: " + e.message;
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 
@@ -5018,6 +4497,21 @@ window.compileNlRule = async function() {
 // ============================================================
 let currentUrgentIncident = null;
 let acknowledgedIncidents = new Set();
+
+// Full-screen emergency pop-up is opt-in (off by default); emergencies are always listed in
+// the Emergency Alerts card. The choice is remembered in this browser.
+const URGENT_POPUP_KEY = 'icsi.urgentPopup';
+function urgentPopupEnabled() {
+    try { return localStorage.getItem(URGENT_POPUP_KEY) === 'on'; } catch (e) { return false; }
+}
+window.setUrgentPopupEnabled = function(on) {
+    try { localStorage.setItem(URGENT_POPUP_KEY, on ? 'on' : 'off'); } catch (e) { }
+    if (!on) closeUrgentModal();
+};
+document.addEventListener('DOMContentLoaded', () => {
+    const t = document.getElementById('urgent-popup-toggle');
+    if (t) t.checked = urgentPopupEnabled();
+});
 
 async function pollEmergencies() {
     try {
@@ -5036,8 +4530,8 @@ function renderEmergencies(data) {
     const alerts = data.safety_alerts || [];
     const container = document.getElementById('dash-emergency-alerts');
 
-    // Trigger modal for new un-acknowledged Level 3 emergency
-    if (emergencies.length > 0) {
+    // Trigger modal for new un-acknowledged Level 3 emergency (only if the user enabled pop-ups)
+    if (emergencies.length > 0 && urgentPopupEnabled()) {
         const latest = emergencies[0];
         if (!acknowledgedIncidents.has(latest.incident_id) && latest.status !== 'ACKNOWLEDGED' && latest.status !== 'DISMISSED') {
             showUrgentEmergencyModal(latest);
@@ -5054,19 +4548,19 @@ function renderEmergencies(data) {
     let html = '';
     all.forEach(inc => {
         const isEmerg = inc.severity_level === 3;
-        const color = isEmerg ? '#ef4444' : '#f97316';
-        const badge = isEmerg ? '🔴 EMERGENCY' : '🟠 SAFETY ALERT';
+        const color = isEmerg ? '#e5484d' : '#f0883e';
+        const badge = isEmerg ? 'Emergency' : 'Safety alert';
         html += `
             <div class="violation-item" style="border-left: 4px solid ${color}; padding: 8px 10px; margin-bottom: 8px; background: rgba(0,0,0,0.2); border-radius: 6px;">
                 <div style="display:flex; justify-content: space-between; align-items:center;">
                     <span style="font-weight:bold; color:${color}; font-size:0.78rem;">${badge}</span>
-                    <span style="font-size: 0.68rem; color: #a78bfa; font-family: var(--font-mono);">${inc.worker_id}</span>
+                    <span style="font-size: 0.68rem; color: var(--text-muted); font-family: var(--font-mono);">${inc.worker_id}</span>
                 </div>
                 <div style="font-size: 0.8rem; font-weight:700; color:#fff; margin-top:3px;">${inc.title || inc.type}</div>
                 <div style="font-size: 0.72rem; color: #cbd5e1; margin-top: 2px;">Zone: ${inc.zone || 'Live Camera'} | Conf: ${(inc.confidence*100).toFixed(0)}%</div>
                 <div style="margin-top: 6px; display: flex; gap: 6px;">
-                    <button onclick="investigateIncident('${inc.incident_id}')" class="btn btn-sm btn-primary" style="font-size: 0.65rem; padding: 2px 8px;">🔬 Investigate (RAG)</button>
-                    <button onclick="acknowledgeIncident('${inc.incident_id}')" class="btn btn-sm btn-outline" style="font-size: 0.65rem; padding: 2px 8px;">✅ Ack</button>
+                    <button onclick="investigateIncident('${inc.incident_id}')" class="btn btn-sm btn-primary" style="font-size: 0.65rem; padding: 2px 8px;">Investigate</button>
+                    <button onclick="acknowledgeIncident('${inc.incident_id}')" class="btn btn-sm btn-outline" style="font-size: 0.65rem; padding: 2px 8px;">Acknowledge</button>
                 </div>
             </div>
         `;
@@ -5079,7 +4573,9 @@ function showUrgentEmergencyModal(incident) {
     const modal = document.getElementById('urgent-emergency-modal');
     if (!modal) return;
 
-    document.getElementById('um-worker-id').textContent = incident.worker_id || 'Unknown';
+    // Zone-level incidents (fire) have no worker.
+    const wid = incident.worker_id && incident.worker_id !== 'ZONE' ? incident.worker_id : '—';
+    document.getElementById('um-worker-id').textContent = wid;
     document.getElementById('um-type').textContent = incident.title || incident.type || 'Urgent Safety Incident';
     document.getElementById('um-zone').textContent = `${incident.zone || 'Live Camera'} / ${incident.camera_id || 'CAM-01'}`;
     document.getElementById('um-time').textContent = new Date((incident.timestamp || Date.now()/1000)*1000).toLocaleTimeString();
@@ -5087,14 +4583,18 @@ function showUrgentEmergencyModal(incident) {
 
     const evList = document.getElementById('um-evidence-list');
     if (evList) {
-        const notes = incident.evidence || ['Rapid downward drop detected', 'Torso angle horizontal'];
-        evList.innerHTML = notes.map(n => `<li>${n}</li>`).join('');
+        const notes = incident.evidence || [];
+        evList.innerHTML = notes.length
+            ? notes.map(n => `<li>${escHtml(n)}</li>`).join('')
+            : '<li>No evidence notes recorded.</li>';
     }
 
     modal.classList.remove('hidden');
 }
 
 function closeUrgentModal() {
+    // Closing counts as "seen" for this session so the 3 s poll does not reopen it.
+    if (currentUrgentIncident) acknowledgedIncidents.add(currentUrgentIncident.incident_id);
     const modal = document.getElementById('urgent-emergency-modal');
     if (modal) modal.classList.add('hidden');
 }
@@ -5121,7 +4621,7 @@ async function investigateIncident(incidentId) {
         if (res.ok) {
             const data = await res.json();
             const inv = data.investigation || {};
-            alert(`🔬 RAG AI Incident Investigation Report:
+            alert(`Incident investigation report:
 
 ${inv.report || 'Investigation complete.'}`);
         }

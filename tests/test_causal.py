@@ -50,6 +50,7 @@ def test_synthetic_effect_recovery():
 
 def test_refutation_resilience():
     analyzer = CausalAnalyzer(min_windows=100)
+    df = generate_synthetic_causal_data(n=1000, effect=0.20)
     results = analyzer.analyze(df, treatment="high_speed", outcome="near_miss_count")
     
     assert bool(results["refutation_rcc_passed"]) is True

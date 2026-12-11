@@ -1,16 +1,19 @@
 from icsi.incident_engine import get_incident_engine
 from icsi.alert_cooldown import get_cooldown_manager
-from icsi.severity_engine import SeverityEngine
 from icsi.config import settings
-from icsi.vlm_investigator import VLMInvestigator
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, WebSocket
+from icsi.inference_device import device_info
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel, Field
 from typing import List, Dict, Tuple, Any, Optional
+import logging
 import os
+import shutil
 import requests
+
+from icsi.security import require_admin, resolve_video_path, safe_upload_name, UPLOAD_DIR, validate_stream_url, warn_if_weak_admin_token
 
 import numpy as np
 
@@ -40,10 +43,11 @@ from icsi.baseline_risk_engine import BaselineRiskEngine
 from icsi.multimodal_rag_compliance import MultimodalRAGCompliance
 from icsi.ppe_analyzer import analyze_frame
 from icsi import violation_store
-from icsi.groq_service import query_groq, analyze_violation, analyze_compliance_summary, analyze_new_violation, analyze_detection_pattern, transcribe_audio, classify_distress, text_to_speech
+from icsi.groq_service import query_groq, analyze_violation, analyze_compliance_summary, analyze_new_violation, analyze_detection_pattern, text_to_speech
 from icsi import alert_triage
 from icsi.yolo_detector import get_detector
 from icsi.tracker import get_tracker
+from icsi.streams import get_stream_registry
 from icsi.events.router import events_router  # Phase 1: event store
 from icsi.investigation.router import investigation_router # Phase 2: video investigation
 from icsi.assistant.router import assistant_router # Phase 5: assistant
@@ -57,6 +61,34 @@ app = FastAPI(
 
 # ── WebSocket live event stream ───────────────────────────────────────────────
 app.add_api_websocket_route("/ws/events", ws_endpoint)
+
+
+@app.on_event("startup")
+def _warm_local_vision_model() -> None:
+    """With a local Ollama vision model, load it in the background so the first check is fast."""
+    import threading
+    from icsi.groq_service import warm_vision_model
+    threading.Thread(target=warm_vision_model, name="vision-warmup", daemon=True).start()
+
+
+@app.on_event("startup")
+def _warm_detection_models() -> None:
+    """Load YOLO and pose on the inference device at start-up, so a live camera's first seconds
+    (when a fall can already happen) run at full speed. ICSI_WARMUP=0 turns this off."""
+    if os.getenv("ICSI_WARMUP", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    import threading
+    from icsi.pose_estimator import warm_up_pose_estimator
+    from icsi.yolo_detector import warm_up_detector
+
+    def _run() -> None:
+        warm_up_detector()
+        warm_up_pose_estimator()
+        logging.getLogger("icsi.api_gateway").info("Detection models warmed up on %s", device_info()["device"])
+
+    threading.Thread(target=_run, name="detector-warmup", daemon=True).start()
+
+warn_if_weak_admin_token()
 
 app.add_middleware(
     CORSMiddleware,
@@ -155,6 +187,15 @@ class YOLOFrameRequest(BaseModel):
     frame_id: int = 0
     apply_clahe: bool = True
     clahe_clip: float = 2.0
+    # Source of the frame. Each stream has its own tracker / behaviour history; defaults to zone.
+    stream_id: Optional[str] = None
+    # Recorded video: position of this frame in the clip (seconds). Time-based rules then run
+    # on video time; seeking restarts the stream. Omit for live cameras (wall clock).
+    media_time: Optional[float] = Field(default=None, ge=0)
+
+
+class TrackerResetRequest(BaseModel):
+    stream_id: Optional[str] = None
 
 class ViolationCreate(BaseModel):
     cam_zone: str = "Live Camera"
@@ -200,6 +241,7 @@ def health_check():
             "tracker_stats": tracker.get_stats(),
             "rag_compliance": "OK" if rag_engine.vector_store is not None else "ERROR",
             "groq_ai": "OK" if os.environ.get("GROQ_API_KEY") else "FALLBACK",
+            "inference_device": device_info(),
         },
         "violations": stats,
     }
@@ -243,7 +285,13 @@ def api_detect_yolo(req: YOLOFrameRequest):
     """
     try:
         detector = get_detector()
-        tracker = get_tracker()
+        inc_engine = get_incident_engine()
+        stream_id = req.stream_id or req.zone
+        stream = get_stream_registry().get(stream_id)
+        frame_ts = stream.clock(req.media_time)
+        if stream.restarted:
+            inc_engine.reset_stream(stream_id)
+        tracker = stream.tracker
 
         # Decode base64 image
         image = detector.decode_base64_image(req.image)
@@ -261,12 +309,16 @@ def api_detect_yolo(req: YOLOFrameRequest):
         tracked_workers = tracker.update(analysis["workers"])
 
         # Process through IncidentEngine (pose, temporal behavior, severity classification, deduplication)
-        inc_engine = get_incident_engine()
         inc_results = inc_engine.process_frame_workers(
             image=image,
             tracked_workers=tracked_workers,
             zone=req.zone,
             frame_id=req.frame_id,
+            timestamp=frame_ts,
+            rules=req.rules,
+            temporal_engine=stream.temporal,
+            stream_id=stream_id,
+            media_time=req.media_time,
         )
 
         processed_workers = inc_results["processed_workers"]
@@ -312,13 +364,13 @@ def api_detect_yolo(req: YOLOFrameRequest):
                 new_alerts_for_ws.append(result["group"])
 
         # ── INNOVATION: Anomaly Burst Detection ───────────────────────────────
-        burst_info = risk_engine_inst.check_zone_burst(req.zone)
+        burst_info = risk_engine_inst.check_zone_burst(req.zone, consume_alert=True)
 
         # ── INNOVATION: WebSocket Push ────────────────────────────────────────
         try:
             ws_payload = build_risk_update_event(scored_workers, req.zone, req.frame_id)
             broadcaster.broadcast_sync(ws_payload)
-            if burst_info["is_burst"]:
+            if burst_info["should_alert"]:
                 broadcaster.broadcast_sync(build_burst_event(req.zone, burst_info))
             for grp_alert in new_alerts_for_ws:
                 broadcaster.broadcast_sync(build_alert_event(grp_alert))
@@ -326,7 +378,8 @@ def api_detect_yolo(req: YOLOFrameRequest):
             pass  # WS errors must not break the HTTP response
 
         total_workers = len(scored_workers)
-        total_viol = len(routine_violations) + sum(1 for w in scored_workers if not w.get("compliant", True))
+        # Workers currently out of PPE compliance (routine_violations only holds newly opened ones).
+        total_viol = sum(1 for w in scored_workers if not w.get("compliant", True))
         total_alerts = len(safety_alerts)
         total_emergencies = len(active_emergencies)
         compliant_count = max(0, total_workers - total_viol)
@@ -364,10 +417,24 @@ def api_detect_yolo(req: YOLOFrameRequest):
 
 
 @app.post("/api/tracker/reset")
-def api_tracker_reset():
-    """Reset the tracker state (clears all tracks and IDs)."""
+def api_tracker_reset(req: Optional[TrackerResetRequest] = None):
+    """
+    Reset tracking and behaviour state when a source changes or a video is seeked.
+    With a stream_id only that stream is reset; without one every stream is reset.
+    """
+    stream_id = req.stream_id if req else None
+    get_stream_registry().reset(stream_id)
+    inc_engine = get_incident_engine()
+    for sid in ([stream_id] if stream_id else get_stream_registry().ids()):
+        inc_engine.reset_stream(sid)
+    if stream_id:
+        return {"status": "SUCCESS", "message": f"Stream {stream_id} reset"}
     tracker = get_tracker()
     tracker.reset()
+    # Track IDs restart at W-001 after a reset; clear behaviour history so a new W-001
+    # does not inherit fall / sleep / immobility evidence from the previous source.
+    from icsi.temporal_engine import get_temporal_engine
+    get_temporal_engine().reset()
     return {"status": "SUCCESS", "message": "Tracker reset"}
 
 
@@ -420,14 +487,14 @@ def api_update_violation(violation_id: str, req: ViolationUpdate):
     return {"status": "SUCCESS", "record": record}
 
 
-@app.delete("/api/violations/{violation_id}")
+@app.delete("/api/violations/{violation_id}", dependencies=[Depends(require_admin)])
 def api_delete_violation(violation_id: str):
     if not violation_store.delete(violation_id):
         raise HTTPException(status_code=404, detail="Violation not found")
     return {"status": "SUCCESS", "deleted": violation_id}
 
 
-@app.delete("/api/violations")
+@app.delete("/api/violations", dependencies=[Depends(require_admin)])
 def api_clear_violations():
     count = violation_store.delete_all()
     return {"status": "SUCCESS", "deleted_count": count}
@@ -500,23 +567,34 @@ def api_compliance_briefing(req: ComplianceStatsRequest):
 
 @app.get("/api/proxy-stream")
 def proxy_stream(url: str):
+    """
+    Relay an IP-camera stream to the browser (avoids CORS / mixed-content issues).
+
+    The URL is validated against SSRF rules (see icsi.security.validate_stream_url),
+    redirects are not followed (a redirect could point at an internal address),
+    and a single upstream connection is used for both headers and body.
+    """
+    validate_stream_url(url)
+    try:
+        upstream = requests.get(url, stream=True, timeout=10, allow_redirects=False)
+    except requests.RequestException as e:
+        raise HTTPException(status_code=502, detail=f"Could not reach camera stream: {e.__class__.__name__}")
+    if upstream.is_redirect or upstream.status_code >= 400:
+        status = upstream.status_code
+        upstream.close()
+        raise HTTPException(status_code=502, detail=f"Camera stream returned HTTP {status}")
+
+    content_type = upstream.headers.get("content-type", "multipart/x-mixed-replace; boundary=--myboundary")
+
     def generate():
         try:
-            with requests.get(url, stream=True, timeout=10) as r:
-                for chunk in r.iter_content(chunk_size=8192):
-                    if chunk:
-                        yield chunk
-        except Exception as e:
+            for chunk in upstream.iter_content(chunk_size=8192):
+                if chunk:
+                    yield chunk
+        except requests.RequestException as e:
             print(f"Proxy stream error: {e}")
-            yield b""
-            
-    # Try to fetch the header to get the correct boundary, or default to mixed-replace
-    try:
-        head = requests.get(url, stream=True, timeout=5)
-        content_type = head.headers.get("content-type", "multipart/x-mixed-replace; boundary=--myboundary")
-        head.close()
-    except:
-        content_type = "multipart/x-mixed-replace; boundary=--myboundary"
+        finally:
+            upstream.close()
 
     return StreamingResponse(generate(), media_type=content_type)
 
@@ -561,25 +639,14 @@ def investigate_emergency_endpoint(incident_id: str):
     cm = get_cooldown_manager()
     inc = cm.get_incident(incident_id)
     if not inc:
-        # Fallback: construct incident payload from incident_id
-        parts = incident_id.split("-")
-        worker_id = "W-001"
-        event_type = "SAFETY_INCIDENT"
-        for p in parts:
-            if p.startswith("W-"):
-                worker_id = p
-            elif p in ("FALL", "COLLAPSE", "PPE", "IMMOBILITY", "SLEEPING", "POSTURE", "CELL_PHONE_USE"):
-                event_type = p
-
-        inc = {
-            "incident_id": incident_id,
-            "worker_id": worker_id,
-            "type": event_type,
-            "severity": "EMERGENCY" if event_type in ("FALL", "COLLAPSE") else "SAFETY_ALERT",
-            "zone": "Video Upload / Live Camera",
-            "evidence": [f"Telemetry log for event {incident_id}"],
-            "pose_data": {},
-        }
+        try:
+            from icsi.narration_routes import get_cached_incident
+            inc = get_cached_incident(incident_id)
+        except Exception:
+            inc = None
+    if not inc:
+        # Never investigate a fabricated incident: the report would cite evidence that does not exist.
+        raise HTTPException(status_code=404, detail="Incident not found or no longer active.")
 
     from icsi.investigator.agent import InvestigatorAgent
     agent = InvestigatorAgent()
@@ -696,47 +763,45 @@ def query_regulation(req: QueryRegulationRequest):
 # ─── Phase 10: Dashboard Prototyping ──────────────────────────────────────────
 
 import json
-from fastapi.staticfiles import StaticFiles
 
-def run_video(path: str, show: bool = False):
-    """Prototype stub for video processing pipeline."""
-    # In a real implementation, this loops cv2.VideoCapture and calls get_detector()
-    pass
 
 @app.get("/api/features")
 def api_get_features():
     feature_flags_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "feature_flags.json")
     if not os.path.exists(feature_flags_path):
         return {}
-    with open(feature_flags_path, "r") as f:
+    with open(feature_flags_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
-from fastapi import UploadFile, File
-import shutil
 
 @app.post("/api/process_video")
-async def api_process_video(file: Optional[UploadFile] = File(None), path: Optional[str] = None):
+async def api_process_video(
+    background_tasks: BackgroundTasks,
+    file: Optional[UploadFile] = File(None),
+    path: Optional[str] = None,
+):
+    """
+    Queue a whole-video safety investigation (detection, tracking, pose, fall/
+    inactivity condition monitoring, report). Either upload a file or give a path
+    inside data/uploads, tests/data or ICSI_VIDEO_DIRS.
+    Returns a job_id; poll /api/investigation/status/{job_id} for progress.
+    """
+    from icsi.investigation.store import get_job_store
+    from icsi.investigation.worker import run_investigation_job
+
     if path:
-        if not os.path.exists(path):
-            raise HTTPException(status_code=404, detail="Video file not found")
-        try:
-            from icsi.yolo_detector import run_video
-        except ImportError:
-            try:
-                from icsi.api_gateway import run_video
-            except ImportError:
-                def run_video(*args, **kwargs): pass
-        run_video(path, show=False)
-        return {"status": "SUCCESS", "path": path}
+        video_path = resolve_video_path(path)
     elif file and file.filename:
-        upload_dir = os.path.join(os.path.dirname(__file__), "..", "data", "uploads")
-        os.makedirs(upload_dir, exist_ok=True)
-        temp_path = os.path.join(upload_dir, file.filename)
-        with open(temp_path, "wb") as buffer:
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        video_path = os.path.join(UPLOAD_DIR, safe_upload_name(file.filename))
+        with open(video_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        return {"status": "SUCCESS", "filename": file.filename, "path": temp_path}
     else:
         raise HTTPException(status_code=400, detail="Either file upload or video path must be provided")
+
+    job = get_job_store().create_job(video_path)
+    background_tasks.add_task(run_investigation_job, job["id"])
+    return {"status": "STARTED", "job_id": job["id"], "path": video_path}
 
 # ==============================================================
 # PHASE 4: NATURAL LANGUAGE RULE COMPILER
@@ -751,9 +816,9 @@ def api_compile_rule(req: RuleRequest):
     """Compiles a natural language rule into an executable Python AST evaluator."""
     try:
         code = generate_python_ast(req.rule_text)
-        return {"status": "SUCCESS", "compiled_code": code}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"status": "SUCCESS", "compiled_code": code}
 
 # ─── Innovation: Risk Scores & Burst Status REST endpoints ────────────────────
 

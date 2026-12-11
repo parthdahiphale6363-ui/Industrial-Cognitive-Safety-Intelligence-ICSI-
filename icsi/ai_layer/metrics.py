@@ -8,7 +8,7 @@ Joins AI verifier verdicts with human admin feedback to compute:
 - Breakdown by incident type and zone/camera
 """
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from icsi.feedback_store import FeedbackStore
 from icsi.ai_layer.queue_worker import get_queue_worker
 

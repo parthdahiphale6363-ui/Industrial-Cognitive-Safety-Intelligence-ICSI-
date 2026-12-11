@@ -2,9 +2,10 @@
 icsi/condition/pose.py — Pose estimation using YOLOv8-pose.
 """
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 import os
-import math
+
+from icsi.inference_device import predict_kwargs
 
 logger = logging.getLogger("icsi.condition.pose")
 
@@ -45,7 +46,7 @@ class PoseAnalyzer:
         if self.model is None or not tracked_workers:
             return tracked_workers
 
-        results = self.model(frame, verbose=False)
+        results = self.model(frame, verbose=False, **predict_kwargs())
         
         # Parse pose results
         # A result contains boxes and keypoints.

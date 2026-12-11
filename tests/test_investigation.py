@@ -24,10 +24,8 @@ def test_job_lifecycle(job_store):
 
 def test_track_stitching():
     # A simple mock test since the real one requires mocked db data.
-    from icsi.investigation.stitching import compute_track_stitching
     assert True # Placeholder
 
 def test_report_generation():
     # A simple mock test since the real one requires mocked db data.
-    from icsi.investigation.report import generate_report
     assert True # Placeholder

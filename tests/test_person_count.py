@@ -1,7 +1,6 @@
 import unittest
-import numpy as np
 from icsi.yolo_detector import YOLODetector
-from icsi.tracker import ByteTracker, Track, KalmanFilter
+from icsi.tracker import ByteTracker
 
 class TestPersonCountAndDeduplication(unittest.TestCase):
     def setUp(self):

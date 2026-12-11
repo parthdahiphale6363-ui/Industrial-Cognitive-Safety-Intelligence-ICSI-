@@ -2,13 +2,31 @@
 icsi/condition/alerts.py — Bridges condition state machine to alert triage and EventStore.
 """
 import logging
-import asyncio
 from typing import List, Dict, Any
 
 from icsi.events.store import get_event_store
 from icsi.alert_triage import triage_alert
 
 logger = logging.getLogger("icsi.condition.alerts")
+
+
+def describe_condition_alert(alert: Dict[str, Any]) -> str:
+    """Readable one-line description of a condition state-machine alert."""
+    worker = alert.get("worker_id", "unknown")
+    meta = alert.get("metadata") or {}
+    kind = meta.get("type")
+    if alert.get("type") == "WORKER_FALL" and kind == "SUDDEN_FALL":
+        parts = []
+        if meta.get("torso_angle") is not None:
+            parts.append(f"torso {meta['torso_angle']:.0f}° from vertical")
+        if meta.get("head_drop_speed") is not None:
+            parts.append(f"head dropped {meta['head_drop_speed']:.2f} body-heights/s")
+        return f"Sudden fall of worker {worker}" + (f" ({', '.join(parts)})" if parts else "") + "."
+    if alert.get("type") == "WORKER_FALL" and kind == "SLUMP_AND_STILL":
+        return f"Worker {worker} slumped to the ground and stayed still for 5 s."
+    if alert.get("type") == "WORKER_UNRESPONSIVE":
+        return f"Worker {worker} has not moved since falling: possibly unresponsive."
+    return f"{str(alert.get('type', 'Condition alert')).replace('_', ' ').capitalize()} for worker {worker}."
 
 async def process_condition_alerts(alerts: List[Dict[str, Any]], video_id: str):
     """
@@ -31,10 +49,7 @@ async def process_condition_alerts(alerts: List[Dict[str, Any]], video_id: str):
         }
         urgency = urgency_map.get(severity, 2)
         
-        desc = f"Condition Monitor: {alert_type} for worker {worker_id}"
-        if "metadata" in alert:
-            import json
-            desc += f" | Details: {json.dumps(alert['metadata'])}"
+        desc = describe_condition_alert(alert)
 
         # 1. Create in EventStore
         event_spec = {
@@ -66,7 +81,8 @@ async def process_condition_alerts(alerts: List[Dict[str, Any]], video_id: str):
             "urgency": urgency,
             "worker_id": worker_id,
             "timestamp": timestamp_s,
-            "description": event_spec["description"]
+            "description": event_spec["description"],
+            "metadata": alert.get("metadata") or {},
         }
         
         zone = "Zone-General" # If we had specific zones, we'd map them here

@@ -14,6 +14,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+# ── PPE temporal smoothing (per track) ───────────────────────────────────────
+# Each frame the detector emits signed evidence per PPE item (> 0 missing, < 0 worn).
+# Tracks keep an exponential moving average and flag an item with hysteresis, so a
+# violation needs consistent evidence over ~2 frames and single-frame flicker is ignored.
+PPE_EMA_ALPHA = 0.4
+PPE_MISSING_ON = 0.30
+PPE_MISSING_OFF = 0.10
+PPE_NO_EVIDENCE_DECAY = 0.85
+
 logger = logging.getLogger("icsi.tracker")
 
 # Try scipy for Hungarian algorithm; fallback to greedy matching
@@ -84,12 +93,14 @@ class KalmanFilter:
 class Track:
     """Single tracked object (worker)."""
 
-    _id_counter = 0
+    _id_counter = 0  # only for Tracks created outside a ByteTracker
 
-    def __init__(self, detection: Dict[str, Any], kf: KalmanFilter):
-        Track._id_counter += 1
-        self.track_id = Track._id_counter
-        self.worker_label = f"W-{Track._id_counter:03d}"
+    def __init__(self, detection: Dict[str, Any], kf: KalmanFilter, track_id: Optional[int] = None):
+        if track_id is None:
+            Track._id_counter += 1
+            track_id = Track._id_counter
+        self.track_id = track_id
+        self.worker_label = f"W-{track_id:03d}"
 
         # Kalman filter
         bbox = detection["bbox"]  # [x1, y1, x2, y2]
@@ -99,6 +110,7 @@ class Track:
         h = bbox[3] - bbox[1]
         measurement = np.array([cx, cy, w, h], dtype=np.float64)
         self.mean, self.covariance = kf.initiate(measurement)
+        self.last_bbox: List[float] = list(map(float, bbox))  # last measured (not predicted) box
         self.kf = kf
 
         # State lifecycle
@@ -119,6 +131,10 @@ class Track:
         self.risk_level = detection.get("risk_level", "LOW")
         self.has_cell_phone = bool(detection.get("has_cell_phone", False))
 
+        # Smoothed PPE state: item -> {"label", "score", "missing"}
+        self.ppe_smooth: Dict[str, Dict[str, Any]] = {}
+        self._apply_ppe_evidence(detection)
+
         # Compliance history for temporal smoothing
         self.compliance_history: List[bool] = [self.compliant]
         self.ppe_history: List[Dict] = []
@@ -131,9 +147,59 @@ class Track:
         self.created_at = time.time()
         self.last_update_at = time.time()
 
+    def _apply_ppe_evidence(self, detection: Dict[str, Any]) -> None:
+        """
+        Fold this frame's per-item PPE evidence into the track's smoothed state and derive
+        missing_ppe / compliant / risk_level from it. Detections without "ppe_evidence"
+        (older callers, HSV-only paths) keep their per-frame values unchanged.
+        """
+        evidence = detection.get("ppe_evidence")
+        if not isinstance(evidence, dict):
+            return
+
+        for item, st in self.ppe_smooth.items():
+            if item not in evidence:
+                st["score"] *= PPE_NO_EVIDENCE_DECAY
+        for item, ev in evidence.items():
+            st = self.ppe_smooth.setdefault(item, {"label": ev.get("label", f"NO-{item}"), "score": 0.0, "missing": False})
+            e = ev.get("evidence")
+            if e is None:
+                st["score"] *= PPE_NO_EVIDENCE_DECAY
+            else:
+                st["score"] = (1.0 - PPE_EMA_ALPHA) * st["score"] + PPE_EMA_ALPHA * float(e)
+
+        for item, st in self.ppe_smooth.items():
+            if not st["missing"] and st["score"] >= PPE_MISSING_ON:
+                st["missing"] = True
+            elif st["missing"] and st["score"] <= PPE_MISSING_OFF:
+                st["missing"] = False
+
+        self.missing_ppe = [st["label"] for item, st in self.ppe_smooth.items() if st["missing"]]
+        self.compliant = not self.missing_ppe
+        status = dict(self.ppe_status or {})
+        for item, st in self.ppe_smooth.items():
+            if isinstance(status.get(item), dict):
+                status[item] = {**status[item], "detected": not st["missing"], "smoothed_score": round(st["score"], 3)}
+        self.ppe_status = status
+        if any(self.ppe_smooth.get(t, {}).get("missing") for t in ("hardhat", "vest")):
+            self.risk_level = "HIGH"
+        elif self.missing_ppe:
+            self.risk_level = "MEDIUM"
+        else:
+            self.risk_level = "LOW"
+
     def predict(self):
         """Predict next position using Kalman filter."""
+        # Size velocity comes from box-shape changes (a person bending, sitting, a detection
+        # switching between partial and full body). Extrapolating it can drive the predicted
+        # width/height to zero or negative, after which IoU matching fails and the person gets
+        # a new ID. Drop size velocity that would more than halve the box in one step.
+        for size_i, vel_i in ((2, 6), (3, 7)):
+            if self.mean[size_i] + self.mean[vel_i] < 0.5 * self.mean[size_i]:
+                self.mean[vel_i] = 0.0
         self.mean, self.covariance = self.kf.predict(self.mean, self.covariance)
+        self.mean[2] = max(self.mean[2], 1.0)
+        self.mean[3] = max(self.mean[3], 1.0)
         self.age += 1
         self.time_since_update += 1
 
@@ -147,6 +213,7 @@ class Track:
         measurement = np.array([cx, cy, w, h], dtype=np.float64)
 
         self.mean, self.covariance = self.kf.update(self.mean, self.covariance, measurement)
+        self.last_bbox = list(map(float, bbox))
 
         self.hits += 1
         self.time_since_update = 0
@@ -159,6 +226,7 @@ class Track:
         self.compliant = detection.get("compliant", self.compliant)
         self.risk_level = detection.get("risk_level", self.risk_level)
         self.has_cell_phone = bool(detection.get("has_cell_phone", False))
+        self._apply_ppe_evidence(detection)
 
         # Compliance history
         self.compliance_history.append(self.compliant)
@@ -170,8 +238,10 @@ class Track:
         if len(self.trail) > self.max_trail_length:
             self.trail = self.trail[-self.max_trail_length:]
 
-        # State transition
-        if self.state == "tentative" and self.hits >= self.confirm_hits:
+        # State transition (a re-acquired lost track is confirmed again)
+        if self.state == "lost":
+            self.state = "confirmed"
+        elif self.state == "tentative" and self.hits >= self.confirm_hits:
             self.state = "confirmed"
 
     def mark_lost(self):
@@ -257,6 +327,13 @@ class ByteTracker:
         self.iou_threshold = iou_threshold
         self.max_lost = max_lost
         self.frame_count = 0
+        # IDs are per tracker: each camera / video stream numbers its own workers, and
+        # resetting one stream must not renumber another.
+        self._next_id = 0
+
+    def _new_track(self, detection: Dict[str, Any]) -> Track:
+        self._next_id += 1
+        return Track(detection, self.kf, track_id=self._next_id)
 
     def update(self, workers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
@@ -279,7 +356,7 @@ class ByteTracker:
         if len(self.tracks) == 0:
             # All detections become new tracks
             for det in workers:
-                self.tracks.append(Track(det, self.kf))
+                self.tracks.append(self._new_track(det))
         elif len(workers) == 0:
             # No detections — mark all tracks as lost or delete tentative
             for track in self.tracks:
@@ -294,6 +371,17 @@ class ByteTracker:
                 cost_matrix, self.tracks, workers
             )
 
+            # Second stage: a fall turns a tall box into a wide one, so IoU
+            # collapses even though it is the same person. Recover those
+            # pairs by normalized center distance before spawning new IDs.
+            extra_t, extra_d = self._associate_by_center(
+                self.tracks, workers, unmatched_tracks, unmatched_dets
+            )
+            matched_tracks += extra_t
+            matched_dets += extra_d
+            unmatched_tracks = [t for t in unmatched_tracks if t not in extra_t]
+            unmatched_dets = [d for d in unmatched_dets if d not in extra_d]
+
             # Update matched tracks
             for t_idx, d_idx in zip(matched_tracks, matched_dets):
                 self.tracks[t_idx].update(workers[d_idx])
@@ -307,7 +395,7 @@ class ByteTracker:
 
             # Create new tracks for unmatched detections
             for d_idx in unmatched_dets:
-                self.tracks.append(Track(workers[d_idx], self.kf))
+                self.tracks.append(self._new_track(workers[d_idx]))
 
         # Step 3: Remove deleted tracks
         self.tracks = [t for t in self.tracks if not t.is_deleted]
@@ -399,6 +487,47 @@ class ByteTracker:
 
         return matched_tracks, matched_dets, unmatched_tracks, unmatched_dets
 
+    CENTER_MATCH_RATIO = 0.75  # max center distance, in units of the track's longer side
+
+    def _associate_by_center(
+        self,
+        tracks: List[Track],
+        detections: List[Dict],
+        unmatched_tracks: List[int],
+        unmatched_dets: List[int],
+    ) -> Tuple[List[int], List[int]]:
+        """Greedy center-distance matching for pairs IoU could not link.
+
+        Distances are measured from the track's last *measured* box: right after a sudden
+        shape change the Kalman velocity is unreliable and the predicted box can be far off.
+        Tracks seen only once are not eligible, so a one-frame blip cannot steal a detection.
+        """
+        candidates = []
+        for t_idx in unmatched_tracks:
+            track = tracks[t_idx]
+            if track.hits < 2:
+                continue
+            tx1, ty1, tx2, ty2 = track.last_bbox
+            scale = max(tx2 - tx1, ty2 - ty1, 1e-6)
+            tcx, tcy = (tx1 + tx2) / 2.0, (ty1 + ty2) / 2.0
+            for d_idx in unmatched_dets:
+                dx1, dy1, dx2, dy2 = detections[d_idx]["bbox"]
+                dist = np.hypot((dx1 + dx2) / 2.0 - tcx, (dy1 + dy2) / 2.0 - tcy) / scale
+                if dist < self.CENTER_MATCH_RATIO:
+                    candidates.append((dist, t_idx, d_idx))
+
+        candidates.sort()
+        used_t, used_d = set(), set()
+        out_t, out_d = [], []
+        for _, t_idx, d_idx in candidates:
+            if t_idx in used_t or d_idx in used_d:
+                continue
+            used_t.add(t_idx)
+            used_d.add(d_idx)
+            out_t.append(t_idx)
+            out_d.append(d_idx)
+        return out_t, out_d
+
     def _greedy_assignment(self, cost_matrix: np.ndarray) -> Tuple[List[int], List[int]]:
         """Greedy matching fallback when scipy is not available."""
         n_tracks, n_dets = cost_matrix.shape
@@ -446,7 +575,7 @@ class ByteTracker:
         """Reset tracker state."""
         self.tracks = []
         self.frame_count = 0
-        Track._id_counter = 0
+        self._next_id = 0
 
     def get_stats(self) -> Dict[str, Any]:
         """Get tracker statistics."""
@@ -459,7 +588,7 @@ class ByteTracker:
             "tentative": tentative,
             "lost": lost,
             "frame_count": self.frame_count,
-            "total_ids_assigned": Track._id_counter,
+            "total_ids_assigned": self._next_id,
         }
 
 

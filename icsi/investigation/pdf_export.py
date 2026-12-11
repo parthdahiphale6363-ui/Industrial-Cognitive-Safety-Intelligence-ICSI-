@@ -1,7 +1,6 @@
 """
 icsi/investigation/pdf_export.py — PDF Report Generator.
 """
-import os
 from typing import Dict, Any
 
 def export_pdf(report: Dict[str, Any], output_path: str) -> str:
@@ -11,7 +10,7 @@ def export_pdf(report: Dict[str, Any], output_path: str) -> str:
     try:
         from reportlab.lib.pagesizes import letter
         from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
-        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.lib import colors
     except ImportError:
         raise RuntimeError("ReportLab is not installed. PDF export failed.")
@@ -21,7 +20,7 @@ def export_pdf(report: Dict[str, Any], output_path: str) -> str:
     story = []
 
     # Title
-    story.append(Paragraph(f"ICSI Investigation Report", styles['Title']))
+    story.append(Paragraph("ICSI Investigation Report", styles['Title']))
     story.append(Spacer(1, 12))
 
     # Site Summary

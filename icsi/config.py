@@ -9,8 +9,7 @@ Reads environment variables and fallback settings for:
 - Notification & VLM feature flags
 """
 import os
-import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 try:
     from dotenv import load_dotenv
     load_dotenv()

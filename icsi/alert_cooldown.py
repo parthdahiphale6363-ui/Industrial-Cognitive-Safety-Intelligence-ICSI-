@@ -20,7 +20,7 @@ class AlertCooldownManager:
 
     def __init__(self, cooldown_seconds: float = None):
         self.cooldown_seconds = cooldown_seconds or settings.ALERT_COOLDOWN
-        # Map (worker_id, event_type) -> incident_dict
+        # Map (stream_id, worker_id, event_type) -> incident_dict
         self.active_incidents: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.last_seen_map: Dict[Tuple[str, str], float] = {}
 
@@ -34,7 +34,8 @@ class AlertCooldownManager:
         event_type = event_data.get("type", "SAFETY_ALERT")
         now = event_data.get("timestamp", time.time())
 
-        key = (worker_id, event_type)
+        # Worker IDs are per stream (W-001 exists on every camera), so the stream is part of the key.
+        key = (event_data.get("stream_id") or event_data.get("zone"), worker_id, event_type)
         last_time = self.last_seen_map.get(key, 0.0)
 
         if key in self.active_incidents and (now - last_time) <= self.cooldown_seconds:
@@ -97,6 +98,12 @@ class AlertCooldownManager:
         now = time.time()
         to_del = [k for k, last_t in self.last_seen_map.items() if now - last_t > max_age]
         for k in to_del:
+            self.last_seen_map.pop(k, None)
+            self.active_incidents.pop(k, None)
+
+    def reset_stream(self, stream_id: str) -> None:
+        """Drop open incidents of one stream."""
+        for k in [k for k in self.last_seen_map if k[0] == stream_id]:
             self.last_seen_map.pop(k, None)
             self.active_incidents.pop(k, None)
 

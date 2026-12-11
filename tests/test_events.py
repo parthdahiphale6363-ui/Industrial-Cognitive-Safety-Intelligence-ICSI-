@@ -28,7 +28,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from icsi.events.store import EventStore
-from icsi.events.query import compute_ttc, compute_pet, build_relations
+from icsi.events.query import compute_ttc, compute_pet
 from icsi.events.scene_export import build_scene_frame, detect_violations_from_workers
 
 
@@ -70,6 +70,16 @@ class TestHashChain:
         assert result["ok"] is True, f"Chain should be intact: {result}"
         assert result["checked"] == 5
         assert result["first_tampered_id"] is None
+
+    def test_hash_chain_intact_when_clock_does_not_advance(self, store, monkeypatch):
+        """Events raised within one clock tick must still chain in a strict order."""
+        import icsi.events.store as store_mod
+        monkeypatch.setattr(store_mod.time, "time", lambda: 1_700_000_000.0)
+        for i in range(6):
+            _make_event(store, start_t=float(i))
+        result = store.verify_chain()
+        assert result["ok"] is True, result
+        assert result["checked"] == 6
 
     def test_hash_chain_tamper_detected(self, store):
         """
@@ -403,3 +413,56 @@ class TestSceneExport:
         workers = [self._make_worker("W-001"), self._make_worker("W-002")]
         events = detect_violations_from_workers(workers, timestamp_s=5.0)
         assert events == []
+
+
+class TestPPEViolationEpisodes:
+    @staticmethod
+    def _w(wid, missing, risk="HIGH"):
+        return {"worker_id": wid, "missing_ppe": missing, "risk_level": risk, "confidence": 0.8}
+
+    def test_one_event_per_continuous_violation(self):
+        from icsi.events.scene_export import PPEViolationEpisodes
+        ep = PPEViolationEpisodes(video_id="v1")
+        out = []
+        for i in range(20):                       # 4 s non-compliant
+            out += ep.update([self._w("W-001", ["NO-Hardhat"])], i * 0.2)
+        out += ep.update([self._w("W-001", [])], 4.0)   # compliant again
+        assert out == []                                  # within the gap: still open
+        out += ep.update([self._w("W-001", [])], 6.0)
+        assert len(out) == 1
+        assert out[0]["start_t"] == 0.0 and abs(out[0]["end_t"] - 3.8) < 1e-9
+        assert "NO-Hardhat" in out[0]["description"]
+
+    def test_items_merge_and_flush_at_end(self):
+        from icsi.events.scene_export import PPEViolationEpisodes
+        ep = PPEViolationEpisodes()
+        ep.update([self._w("W-1", ["NO-Hardhat"], "MEDIUM")], 0.0)
+        ep.update([self._w("W-1", ["NO-Mask"], "HIGH")], 0.2)
+        out = ep.flush()
+        assert len(out) == 1
+        assert out[0]["severity"] == "HIGH"
+        assert "NO-Hardhat" in out[0]["description"] and "NO-Mask" in out[0]["description"]
+
+    def test_episode_closes_after_worker_leaves(self):
+        from icsi.events.scene_export import PPEViolationEpisodes
+        ep = PPEViolationEpisodes(max_gap_s=2.0)
+        ep.update([self._w("W-1", ["NO-Vest"])], 0.0)
+        ep.update([self._w("W-1", ["NO-Vest"])], 0.2)
+        assert ep.update([], 1.0) == []           # brief occlusion: still open
+        closed = ep.update([], 2.5)
+        assert len(closed) == 1 and closed[0]["end_t"] == 0.2
+
+    def test_detector_flicker_does_not_split_episode(self):
+        from icsi.events.scene_export import PPEViolationEpisodes
+        ep = PPEViolationEpisodes()
+        out = []
+        for i, missing in enumerate([["NO-Hardhat"]] * 5 + [[]] + [["NO-Hardhat"]] * 5):
+            out += ep.update([self._w("W-1", missing)], i * 0.2)
+        out += ep.flush()
+        assert len(out) == 1 and out[0]["start_t"] == 0.0 and abs(out[0]["end_t"] - 2.0) < 1e-9
+
+    def test_single_frame_blip_is_dropped(self):
+        from icsi.events.scene_export import PPEViolationEpisodes
+        ep = PPEViolationEpisodes()
+        ep.update([self._w("W-9", ["NO-Vest"])], 0.0)
+        assert ep.flush() == []

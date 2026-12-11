@@ -6,7 +6,9 @@ import uuid
 from typing import List, Dict, Any, Optional
 from threading import Lock
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+from icsi.paths import data_dir
+
+DATA_DIR = data_dir()
 VIOLATIONS_FILE = os.path.join(DATA_DIR, "violations.json")
 
 _lock = Lock()

@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from icsi.inference_device import predict_kwargs
+
 logger = logging.getLogger("icsi.pose_estimator")
 
 # COCO 17-keypoint index map
@@ -84,7 +86,7 @@ class PoseEstimator:
 
                 crop = image[crop_y1:crop_y2, crop_x1:crop_x2]
                 if crop.size > 0:
-                    results = self.model(crop, verbose=False, conf=0.25)
+                    results = self.model(crop, verbose=False, conf=0.25, **predict_kwargs())
                     if results and len(results) > 0 and results[0].keypoints is not None:
                         kp_obj = results[0].keypoints
                         if len(kp_obj.data) > 0:
@@ -117,7 +119,8 @@ class PoseEstimator:
 
         # Compute body orientation angles and phone gesture
         shoulder_center, hip_center, torso_angle, head_tilt = self._analyze_posture(keypoints, x1, y1, x2, y2)
-        is_phone_gesture = self._detect_phone_gesture(keypoints, h)
+        phone_gesture_type = self.classify_phone_gesture(keypoints, h) if has_real_pose else None
+        is_phone_gesture = phone_gesture_type is not None
 
         # Avoid flagging upright close-up / seated upper-body framing as horizontal due to wide bbox
         if upper_body_only:
@@ -131,6 +134,7 @@ class PoseEstimator:
             "head_tilt_deg": float(round(head_tilt, 1)),
             "is_horizontal": bool(is_horizontal),
             "is_phone_gesture": bool(is_phone_gesture),
+            "phone_gesture_type": phone_gesture_type,
             "has_real_pose": bool(has_real_pose),
             "upper_body_only": bool(upper_body_only),
             "real_kp_count": int(real_kp_count),
@@ -142,14 +146,49 @@ class PoseEstimator:
         }
 
     def _detect_phone_gesture(self, keypoints: Dict[str, Any], h: float) -> bool:
+        """True if the pose matches a phone-call or texting gesture (see classify_phone_gesture)."""
+        return self.classify_phone_gesture(keypoints, h) is not None
+
+    def classify_phone_gesture(self, keypoints: Dict[str, Any], h: float) -> Optional[str]:
         """
-        Precise gesture analysis distinguishing active phone calling / texting.
-        Checks:
-        1. Calling: Wrist at ear level (not top-of-head hardhat adjustment), elbow positioned below wrist.
-        2. Texting / device handling: Both wrists held close together in front of torso with downward gaze.
+        Classify phone-related hand poses.
+
+        Returns:
+            "call": a wrist held at ear level (not above the head, which is hardhat adjustment),
+                    with the elbow below the wrist.
+            "text": both wrists close together in front of the torso (between shoulders and hips).
+                    This pose is also typical of two-handed manual work, so downstream logic
+                    treats it only as supporting evidence.
+            None otherwise.
         """
         if not keypoints:
-            return False
+            return None
+
+        def kp(name: str, min_conf: float = 0.25) -> Optional[Dict[str, Any]]:
+            v = keypoints.get(name)
+            return v if isinstance(v, dict) and v.get("conf", 0.0) > min_conf else None
+
+        lw, rw = kp("left_wrist"), kp("right_wrist")
+        le = kp("left_ear") or kp("left_eye") or kp("nose")
+        re = kp("right_ear") or kp("right_eye") or kp("nose")
+        le_elbow, re_elbow = kp("left_elbow", 0.20), kp("right_elbow", 0.20)
+
+        call_dist = max(20.0, h * 0.20)
+        for wrist, ear, elbow in ((lw, le, le_elbow), (rw, re, re_elbow)):
+            if wrist and ear:
+                d = math.hypot(wrist["x"] - ear["x"], wrist["y"] - ear["y"])
+                not_above_head = wrist["y"] >= (ear["y"] - h * 0.08)
+                elbow_ok = elbow is None or elbow["y"] >= wrist["y"] - 20
+                if d <= call_dist and not_above_head and elbow_ok:
+                    return "call"
+
+        if lw and rw:
+            wrist_dist = math.hypot(lw["x"] - rw["x"], lw["y"] - rw["y"])
+            ls, lh = kp("left_shoulder"), kp("left_hip")
+            if wrist_dist <= max(35.0, h * 0.22) and ls and lh and (ls["y"] < lw["y"] < lh["y"] + 20):
+                return "text"
+
+        return None
 
         lw = keypoints.get("left_wrist")
         rw = keypoints.get("right_wrist")
@@ -262,6 +301,17 @@ class PoseEstimator:
         return shoulder_center, hip_center, torso_angle_deg, head_tilt_deg
 
 _pose_estimator_instance: Optional[PoseEstimator] = None
+
+def warm_up_pose_estimator() -> None:
+    """Run the pose model once on a person-sized crop so the first live frame is not slow."""
+    estimator = get_pose_estimator()
+    if not estimator.model_loaded:
+        return
+    try:
+        estimator.model(np.zeros((320, 160, 3), dtype=np.uint8), verbose=False, conf=0.25, **predict_kwargs())
+    except Exception as e:
+        logger.warning(f"Pose warm-up skipped: {e}")
+
 
 def get_pose_estimator() -> PoseEstimator:
     global _pose_estimator_instance

@@ -6,7 +6,114 @@ from typing import Optional, Dict, Any, List
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL = "openai/gpt-oss-20b"
+# Model ids are configurable because Groq retires models: llama3-70b-8192, llama-3.3-70b-versatile,
+# llama-3.2-11b-vision-preview and llama3-groq-70b-8192-tool-use-preview are no longer served.
+DEFAULT_MODEL = os.environ.get("ICSI_GROQ_TEXT_MODEL", "openai/gpt-oss-20b")        # short text answers
+REASONING_MODEL = os.environ.get("ICSI_GROQ_REASONING_MODEL", "openai/gpt-oss-120b")  # triage, tool use
+# Vision needs a Groq model that accepts image input. None is configured by default; set
+# ICSI_GROQ_VISION_MODEL to one your Groq account lists (GET /openai/v1/models).
+VISION_MODEL = os.environ.get("ICSI_GROQ_VISION_MODEL", "")
+VISION_UNAVAILABLE = {
+    "status": "UNAVAILABLE",
+    "error": "No vision model configured. Set ICSI_AI_PROVIDER=ollama (local, free) "
+             "or ICSI_GROQ_VISION_MODEL to a Groq vision-capable model.",
+}
+DEFAULT_OLLAMA_VISION_MODEL = "qwen2.5vl:3b"
+
+
+def _ollama_settings() -> Optional[Dict[str, Any]]:
+    """Local Ollama vision settings when ICSI_AI_PROVIDER=ollama (read at call time)."""
+    if os.environ.get("ICSI_AI_PROVIDER", "").strip().lower() != "ollama":
+        return None
+    return {
+        "host": os.environ.get("ICSI_OLLAMA_HOST", "http://localhost:11434").rstrip("/"),
+        "model": os.environ.get("ICSI_OLLAMA_MODEL", DEFAULT_OLLAMA_VISION_MODEL),
+        # Loading the model into GPU memory takes up to a minute; keep it loaded between calls
+        # (Ollama's own default unloads it after 5 idle minutes).
+        "keep_alive": os.environ.get("ICSI_OLLAMA_KEEP_ALIVE", "30m"),
+        "timeout": float(os.environ.get("ICSI_OLLAMA_TIMEOUT", "90")),
+    }
+
+
+def _vision_target() -> Optional[Dict[str, Any]]:
+    """
+    Where image questions go: the local Ollama server when ICSI_AI_PROVIDER=ollama, otherwise
+    Groq when a key and a vision model are configured, otherwise nowhere (UNAVAILABLE).
+    """
+    ollama = _ollama_settings()
+    if ollama:
+        return {"kind": "ollama", "url": f"{ollama['host']}/api/chat",
+                "headers": {"Content-Type": "application/json"}, **ollama}
+    key = os.environ.get("GROQ_API_KEY", GROQ_API_KEY)
+    model = os.environ.get("ICSI_GROQ_VISION_MODEL", VISION_MODEL)
+    if key and model:
+        return {"kind": "groq", "url": GROQ_API_URL,
+                "headers": {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                "model": model, "timeout": 10.0}
+    return None
+
+
+def warm_vision_model() -> bool:
+    """Load the local vision model ahead of the first request (no-op unless Ollama is configured)."""
+    ollama = _ollama_settings()
+    if not ollama:
+        return False
+    try:
+        resp = requests.post(f"{ollama['host']}/api/generate",
+                             json={"model": ollama["model"], "keep_alive": ollama["keep_alive"]},
+                             timeout=ollama["timeout"])
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def _split_data_uri(image: str) -> str:
+    return image.split(",", 1)[1] if image.startswith("data:") else image
+
+
+def _vision_json(system_prompt: str, text: str, image_b64: str) -> Dict[str, Any]:
+    """Ask the configured vision model about one image; the answer must be one JSON object."""
+    target = _vision_target()
+    if target is None:
+        return dict(VISION_UNAVAILABLE)
+    image_b64 = _split_data_uri(image_b64)
+    if target["kind"] == "ollama":
+        payload = {
+            "model": target["model"],
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": text, "images": [image_b64]},
+            ],
+            "format": "json",
+            "stream": False,
+            "keep_alive": target["keep_alive"],
+            "options": {"temperature": 0.1},
+        }
+    else:
+        payload = {
+            "model": target["model"],
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": [
+                    {"type": "text", "text": text},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                ]},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.1,
+        }
+    try:
+        resp = requests.post(target["url"], headers=target["headers"], json=payload, timeout=target["timeout"])
+        if resp.status_code != 200:
+            return {"status": "ERROR", "error": resp.text[:500], "http_status": resp.status_code, "model": target["model"]}
+        body = resp.json()
+        content = body["message"]["content"] if target["kind"] == "ollama" else body["choices"][0]["message"]["content"]
+        return {"status": "SUCCESS", "data": json.loads(content), "model": target["model"]}
+    except json.JSONDecodeError as e:
+        return {"status": "ERROR", "error": f"Model did not return valid JSON: {e}", "model": target["model"]}
+    except Exception as e:
+        return {"status": "ERROR", "error": str(e), "model": target["model"]}
+
 
 SAFETY_SYSTEM_PROMPT = (
     "You are an expert Industrial Safety Officer AI certified in OSHA 1910, "
@@ -251,7 +358,7 @@ def classify_distress(transcript: str, zone_state: Dict[str, Any] = None) -> Dic
         user_prompt += f"Context (Zone State): {json.dumps(zone_state)}\n"
         
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": REASONING_MODEL,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt}
@@ -327,76 +434,25 @@ def text_to_speech(text: str) -> Dict[str, Any]:
         return {"status": "SUCCESS", "audio": mock_mp3, "note": "fallback_mock_audio", "error": str(e)}
 
 def analyze_vision_frame(base64_image: str) -> Dict[str, Any]:
-    """Analyzes a base64 encoded image using Groq's Vision API."""
-    if not GROQ_API_KEY:
-        return {"status": "ERROR", "error": "No API Key"}
-        
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    
-    # Strip data URI scheme if present
-    if base64_image.startswith("data:image"):
-        base64_image = base64_image.split(",")[1]
-    
+    """Classify a worker image (fallen / sleeping / phone / safe) with the configured vision model."""
     system_prompt = (
         "You are an industrial safety AI monitoring a factory floor. "
-        "Analyze the provided cropped image of a worker. "
-        "Is the worker sleeping/fatigued (e.g. eyes closed, head tilted severely, lying down), "
-        "using a phone, or working safely? "
+        "Analyze the provided image of a worker. Decide which one applies: "
+        "FALLEN (lying or sitting on the floor, collapsed, slumped after a fall), "
+        "SLEEPING (eyes closed, head resting or drooping while sitting or standing), "
+        "PHONE (looking at or holding a mobile phone while working), or "
+        "SAFE (none of these). "
         "Respond ONLY with a valid JSON object matching this schema:\n"
         "{\n"
-        "  \"status\": \"SLEEPING\" | \"PHONE\" | \"SAFE\",\n"
+        "  \"status\": \"FALLEN\" | \"SLEEPING\" | \"PHONE\" | \"SAFE\",\n"
         "  \"confidence\": 0.0 to 1.0,\n"
         "  \"reason\": \"Brief 1-sentence reason\"\n"
         "}"
     )
-    
-    payload = {
-        "model": "llama-3.2-11b-vision-preview",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {
-                "role": "user", 
-                "content": [
-                    {"type": "text", "text": "Analyze this worker's state."},
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/jpeg;base64,{base64_image}"
-                        }
-                    }
-                ]
-            }
-        ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.1
-    }
-    
-    try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-            return {"status": "SUCCESS", "data": parsed}
-        return {"status": "ERROR", "error": resp.text, "http_status": resp.status_code}
-    except Exception as e:
-        return {"status": "ERROR", "error": str(e)}
+    return _vision_json(system_prompt, "Analyze this worker's state.", base64_image)
 
 def sentinel_analyze_vision(image_data: str) -> Dict[str, Any]:
-    """Uses Groq Vision to extract specific wellness states for the Sentinel."""
-    if not GROQ_API_KEY:
-        return {"status": "ERROR", "error": "No API Key provided"}
-    
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    
+    """Wellness state (eyes closed, head down, slumped) of a worker image for the Sentinel."""
     sys_prompt = (
         "You are an industrial AI Sentinel Vision module. Analyze this image of a worker. "
         "Determine their wellness state. Focus on the following signs: eyes closed, head tilted downward, or lying on the floor/slumped over. "
@@ -409,29 +465,7 @@ def sentinel_analyze_vision(image_data: str) -> Dict[str, Any]:
         "  \"description\": \"brief reasoning\"\n"
         "}"
     )
-    
-    payload = {
-        "model": "llama-3.2-11b-vision-preview",
-        "messages": [
-            {"role": "system", "content": sys_prompt},
-            {
-                "role": "user",
-                "content": [{"type": "image_url", "image_url": {"url": image_data}}]
-            }
-        ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.1
-    }
-    
-    try:
-        resp = requests.post(url, headers=headers, json=payload, timeout=10)
-        if resp.status_code == 200:
-            content = resp.json()["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-            return {"status": "SUCCESS", "data": parsed}
-        return {"status": "ERROR", "error": resp.text, "http_status": resp.status_code}
-    except Exception as e:
-        return {"status": "ERROR", "error": str(e)}
+    return _vision_json(sys_prompt, "Assess this worker.", image_data)
 
 def sentinel_voice_reasoning(transcription: str, event_buffer: list[Dict[str, Any]]) -> Dict[str, Any]:
     """Uses Groq LLM to reason about the worker's voice response in context of their history."""
@@ -460,7 +494,7 @@ def sentinel_voice_reasoning(transcription: str, event_buffer: list[Dict[str, An
     user_prompt = f"Worker Transcription: \"{transcription}\"\nTemporal Buffer: {json.dumps(event_buffer)}\n"
     
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": REASONING_MODEL,
         "messages": [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt}
@@ -515,7 +549,7 @@ async def chat_stream(session_id: str, user_message: str):
     
     for _ in range(max_tool_calls):
         payload = {
-            "model": "llama3-groq-70b-8192-tool-use-preview",
+            "model": REASONING_MODEL,
             "messages": _sessions[session_id],
             "tools": GROQ_TOOLS,
             "tool_choice": "auto",

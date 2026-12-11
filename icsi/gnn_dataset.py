@@ -4,7 +4,7 @@ icsi/gnn_dataset.py — Synthetic dataset generation for Graph Neural Network tr
 import math
 import random
 import torch
-from typing import Dict, Any, List
+from typing import Dict, List
 
 def generate_synthetic_graph_data(num_nodes: int = 10, distance_threshold: float = 3.0) -> Dict[str, torch.Tensor]:
     """

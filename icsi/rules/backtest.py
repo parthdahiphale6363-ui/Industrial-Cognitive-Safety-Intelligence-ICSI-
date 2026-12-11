@@ -1,73 +1,133 @@
+"""
+Rule backtesting.
+
+backtest_real     — scores a rule against the stored scene frames of the labelled clips in
+                    the ground-truth file (clip-level precision / recall). A clip counts only
+                    once it has been analysed by the investigation pipeline (POST
+                    /api/investigation/start), which stores its scene frames.
+backtest_synthetic — runs a rule over generated frames; there are no labels, so it reports
+                    hits only.
+"""
 import json
 import os
-from typing import Dict, Any
-from icsi.rules.dsl import Rule
+from typing import Any, Dict, List, Optional, Set
+
+from icsi.paths import PROJECT_ROOT
+from icsi.rules.dsl import Condition, LogicalOp, Rule
 from icsi.rules.engine import RuleEngine
 
+DEFAULT_GT_PATH = os.path.join(PROJECT_ROOT, "tests", "data", "incidents_gt.json")
+
+# Ground-truth incident type -> rule DSL states that detect it.
+GT_TYPE_STATES = {
+    "WORKER_FALL": {"fallen", "slumped"},
+    "PPE_VIOLATION": {"missing_ppe"},
+}
+
+
+def default_gt_path() -> str:
+    return os.environ.get("ICSI_GT_PATH") or DEFAULT_GT_PATH
+
+
+def rule_states(logic: Any) -> Set[str]:
+    """States a rule tests for (outside NOT branches)."""
+    if isinstance(logic, Condition):
+        return {logic.state} if logic.state else set()
+    if isinstance(logic, LogicalOp) and logic.op != "NOT":
+        out: Set[str] = set()
+        for c in logic.conditions:
+            out |= rule_states(c)
+        return out
+    return set()
+
+
 class Backtester:
-    def __init__(self):
+    def __init__(self, event_store=None):
         self.engine = RuleEngine()
-        
-    def backtest_real(self, rule: Rule, gt_path="incidents_gt.json") -> Dict[str, Any]:
-        """
-        Runs the rule against real clips and compares to ground truth.
-        """
+        self._store = event_store
+
+    @property
+    def store(self):
+        if self._store is None:
+            from icsi.events.store import get_event_store
+            self._store = get_event_store()
+        return self._store
+
+    def backtest_real(self, rule: Rule, gt_path: Optional[str] = None) -> Dict[str, Any]:
+        """Clip-level precision/recall of `rule` over analysed ground-truth clips."""
+        gt_path = gt_path or default_gt_path()
         if not os.path.exists(gt_path):
             return {"error": f"Ground truth file {gt_path} not found"}
-            
-        with open(gt_path, "r") as f:
-            gt_data = json.load(f)
-            
-        # In a full system, we would query the DB for the stored SceneFrames of these clips.
-        # For prototype backtesting, we rely on the DB or mock frames that represent the incidents.
-        # Here we mock the DB retrieval to return frames that match the GT to prove the logic.
-        
-        true_positives = 0
-        false_positives = 0
-        false_negatives = 0
-        
-        for clip_name, clip_data in gt_data.items():
-            # Mocking frame retrieval: if it's a fall clip and rule is fall, we create frames showing a fall
-            frames = []
-            if clip_data.get("type") == "FALL":
-                frames = [
-                    {"timestamp_s": 0.0, "entities_json": json.dumps([{"id": "w1", "class": "person", "state": "standing"}])},
-                    {"timestamp_s": 1.0, "entities_json": json.dumps([{"id": "w1", "class": "person", "state": "falling"}])},
-                    {"timestamp_s": 2.0, "entities_json": json.dumps([{"id": "w1", "class": "person", "state": "fallen"}])},
-                    {"timestamp_s": 3.0, "entities_json": json.dumps([{"id": "w1", "class": "person", "state": "fallen"}])},
-                ]
-            
+        try:
+            with open(gt_path, "r", encoding="utf-8") as f:
+                incidents = json.load(f).get("incidents", [])
+        except (OSError, ValueError, AttributeError) as e:
+            return {"error": f"Ground truth file {gt_path} is not valid: {e}"}
+
+        # Labels per clip (a clip may carry several incidents).
+        clips: Dict[str, Set[str]] = {}
+        for inc in incidents:
+            if isinstance(inc, dict) and inc.get("video_file"):
+                clips.setdefault(inc["video_file"], set()).add(str(inc.get("type", "")))
+
+        states = rule_states(rule.logic)
+        tp = fp = fn = 0
+        per_clip: List[Dict[str, Any]] = []
+        not_analysed: List[str] = []
+
+        for clip, types in clips.items():
+            video = self.store.find_latest_video(clip)
+            if not video:
+                not_analysed.append(clip)
+                continue
+            frames = self.store.get_scene_frames(video["id"])
             hits = self.engine.evaluate_timeline(rule, frames)
-            
-            # Simple precision/recall check (clip level)
-            expected = rule.name in clip_data.get("expected_rules", []) or \
-                       ("fall" in rule.name.lower() and clip_data.get("type") == "FALL")
-                       
+            expected = any(states & GT_TYPE_STATES.get(t, set()) for t in types)
             if hits and expected:
-                true_positives += 1
-            elif hits and not expected:
-                false_positives += 1
-            elif not hits and expected:
-                false_negatives += 1
-                
-        precision = true_positives / (true_positives + false_positives) if (true_positives + false_positives) > 0 else 0.0
-        recall = true_positives / (true_positives + false_negatives) if (true_positives + false_negatives) > 0 else 0.0
-        
+                tp += 1
+                outcome = "TP"
+            elif hits:
+                fp += 1
+                outcome = "FP"
+            elif expected:
+                fn += 1
+                outcome = "FN"
+            else:
+                outcome = "TN"
+            per_clip.append({
+                "clip": clip,
+                "video_id": video["id"],
+                "labels": sorted(types),
+                "frames": len(frames),
+                "hits": len(hits),
+                "first_hit_s": hits[0]["timestamp_s"] if hits else None,
+                "outcome": outcome,
+            })
+
+        if not per_clip:
+            return {
+                "error": "None of the ground-truth clips has been analysed yet. "
+                         "Run an investigation on them first: " + ", ".join(sorted(not_analysed))
+            }
+
+        precision = tp / (tp + fp) if (tp + fp) else 0.0
+        recall = tp / (tp + fn) if (tp + fn) else 0.0
         return {
-            "true_positives": true_positives,
-            "false_positives": false_positives,
-            "false_negatives": false_negatives,
+            "true_positives": tp,
+            "false_positives": fp,
+            "false_negatives": fn,
             "precision": precision,
-            "recall": recall
+            "recall": recall,
+            "clips_evaluated": len(per_clip),
+            "clips_not_analysed": sorted(not_analysed),
+            "per_clip": per_clip,
         }
-        
+
     def backtest_synthetic(self, rule: Rule, frames: list) -> Dict[str, Any]:
-        """
-        Runs the rule against synthetic SceneFrames.
-        """
+        """Run the rule over generated frames. Synthetic scenarios carry no labels: hits only."""
         hits = self.engine.evaluate_timeline(rule, frames)
         return {
+            "frames_evaluated": len(frames),
             "hits": len(hits),
-            "precision": 1.0, # Synthetic precision is mocked as 1.0 if hits > 0
-            "true_positives": len(hits)
+            "first_hit_s": hits[0]["timestamp_s"] if hits else None,
         }

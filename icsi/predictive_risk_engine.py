@@ -35,6 +35,8 @@ _BURST_WINDOW_SEC    = 60      # rolling window for violation rate
 _BURST_THRESHOLD_X   = 2.5    # violation rate must exceed baseline × this
 _BURST_MIN_EVENTS    = 4      # minimum events to declare a burst
 _BURST_COOLDOWN_SEC  = 120    # suppress re-fire within this window
+_BURST_BASELINE_FLOOR = 1.0 / 60.0   # baseline never drops below 1 event/min
+_BURST_BASELINE_ALPHA_PER_SEC = 0.01  # EMA rate (~100 s time constant)
 
 
 class PredictiveRiskEngine:
@@ -45,7 +47,7 @@ class PredictiveRiskEngine:
 
         engine = PredictiveRiskEngine()
         score_result = engine.score_worker(worker_dict)
-        burst_info   = engine.check_zone_burst(zone, events_list)
+        burst_info   = engine.check_zone_burst(zone)
     """
 
     def __init__(self) -> None:
@@ -55,7 +57,7 @@ class PredictiveRiskEngine:
         self._zone_event_log: Dict[str, deque] = defaultdict(lambda: deque())
         # baseline violation rate per zone: {zone: float violations/sec}
         self._zone_baseline: Dict[str, float] = defaultdict(float)
-        self._zone_baseline_samples: Dict[str, List[float]] = defaultdict(list)
+        self._zone_baseline_ts: Dict[str, float] = {}
         # cooldown: {zone: last_burst_ts}
         self._zone_burst_cooldown: Dict[str, float] = defaultdict(float)
 
@@ -124,16 +126,51 @@ class PredictiveRiskEngine:
 
     def record_zone_event(self, zone: str, timestamp: Optional[float] = None) -> None:
         """Record a violation/alert event for a zone (for burst detection)."""
-        ts = timestamp or time.time()
+        ts = timestamp if timestamp is not None else time.time()
         self._zone_event_log[zone].append(ts)
 
-    def check_zone_burst(self, zone: str) -> Dict[str, Any]:
+    def _zone_rate(self, zone: str, now: float) -> Tuple[int, float]:
+        """Prune the rolling window and return (event_count, rate_per_sec)."""
+        log = self._zone_event_log[zone]
+        cutoff = now - _BURST_WINDOW_SEC
+        while log and log[0] < cutoff:
+            log.popleft()
+        return len(log), len(log) / _BURST_WINDOW_SEC
+
+    def _tick_baseline(self, zone: str, rate_per_sec: float, now: float) -> float:
+        """
+        Advance the zone baseline EMA based on elapsed wall-clock time.
+
+        The update depends only on time elapsed since the last update, so the
+        baseline evolves identically no matter how many callers read it per frame.
+        """
+        last = self._zone_baseline_ts.get(zone)
+        if last is None:
+            self._zone_baseline[zone] = _BURST_BASELINE_FLOOR
+            self._zone_baseline_ts[zone] = now
+            return _BURST_BASELINE_FLOOR
+        dt = now - last
+        if dt >= 1.0:
+            alpha = 1.0 - (1.0 - _BURST_BASELINE_ALPHA_PER_SEC) ** dt
+            prev = self._zone_baseline[zone]
+            self._zone_baseline[zone] = max(_BURST_BASELINE_FLOOR, prev + alpha * (rate_per_sec - prev))
+            self._zone_baseline_ts[zone] = now
+        return self._zone_baseline[zone]
+
+    def check_zone_burst(self, zone: str, consume_alert: bool = False) -> Dict[str, Any]:
         """
         Returns burst detection result for a zone.
+
+        ``is_burst`` reflects the current rate versus baseline. ``should_alert``
+        is True only when a burst is active and the zone is outside its alert
+        cooldown. The cooldown is consumed only when ``consume_alert=True``
+        (the frame pipeline that actually broadcasts), so read-only callers
+        such as risk scoring or ``GET /api/burst-status`` never suppress alerts.
 
         Returns::
             {
                 "is_burst": bool,
+                "should_alert": bool,
                 "rate_per_min": float,
                 "baseline_per_min": float,
                 "multiplier": float,
@@ -141,47 +178,26 @@ class PredictiveRiskEngine:
             }
         """
         now = time.time()
-        cutoff = now - _BURST_WINDOW_SEC
-        log = self._zone_event_log[zone]
+        event_count, rate_per_sec = self._zone_rate(zone, now)
+        baseline = self._tick_baseline(zone, rate_per_sec, now)
+        multiplier = rate_per_sec / baseline if baseline > 1e-9 else 0.0
 
-        # Prune old events
-        while log and log[0] < cutoff:
-            log.popleft()
-
-        event_count = len(log)
-        rate_per_sec = event_count / _BURST_WINDOW_SEC
-        rate_per_min = rate_per_sec * 60.0
-
-        # Update baseline (exponential moving average)
-        baseline = self._zone_baseline[zone]
-        if baseline == 0.0:
-            self._zone_baseline[zone] = rate_per_sec
-            baseline = rate_per_sec
-
-        multiplier = rate_per_sec / baseline if baseline > 1e-6 else 0.0
-
-        is_burst = (
-            event_count >= _BURST_MIN_EVENTS
-            and multiplier >= _BURST_THRESHOLD_X
-            and (now - self._zone_burst_cooldown[zone]) > _BURST_COOLDOWN_SEC
-        )
-
-        if is_burst:
+        is_burst = event_count >= _BURST_MIN_EVENTS and multiplier >= _BURST_THRESHOLD_X
+        should_alert = is_burst and (now - self._zone_burst_cooldown[zone]) > _BURST_COOLDOWN_SEC
+        if should_alert and consume_alert:
             self._zone_burst_cooldown[zone] = now
-
-        # Slowly update baseline toward new rate
-        self._zone_baseline[zone] = baseline * 0.95 + rate_per_sec * 0.05
 
         return {
             "is_burst":        is_burst,
-            "rate_per_min":    round(rate_per_min, 2),
+            "should_alert":    should_alert,
+            "rate_per_min":    round(rate_per_sec * 60.0, 2),
             "baseline_per_min": round(baseline * 60.0, 2),
             "multiplier":      round(multiplier, 2),
             "event_count":     event_count,
         }
 
     def get_zone_burst_score(self, zone: str) -> float:
-        """Return 0–100 burst penalty for a zone."""
+        """Return 0–100 burst penalty for a zone (read-only; never consumes alert cooldown)."""
         info = self.check_zone_burst(zone)
         multiplier = info["multiplier"]
         if not info["is_burst"]:

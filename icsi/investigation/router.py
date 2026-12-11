@@ -1,7 +1,6 @@
 """
 icsi/investigation/router.py — FastAPI APIRouter for Phase 2 video investigation.
 """
-import asyncio
 import json
 import logging
 import os
@@ -10,10 +9,11 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse
 
-from icsi.investigation.schema import JobStartRequest, JobStatusResponse, ReportResponse
+from icsi.investigation.schema import JobStartRequest, JobStatusResponse
 from icsi.investigation.store import get_job_store
 from icsi.investigation.worker import run_investigation_job
 from icsi.investigation.pdf_export import export_pdf
+from icsi.security import resolve_video_path
 
 logger = logging.getLogger("icsi.investigation.router")
 investigation_router = APIRouter(tags=["investigation"])
@@ -42,10 +42,8 @@ async def start_job(body: JobStartRequest, background_tasks: BackgroundTasks) ->
     _check_enabled()
     store = get_job_store()
     
-    if not os.path.exists(body.video_path):
-        raise HTTPException(status_code=404, detail="Video file not found.")
-        
-    job = store.create_job(body.video_path)
+    video_path = resolve_video_path(body.video_path)
+    job = store.create_job(video_path)
     
     # Run in background
     background_tasks.add_task(run_investigation_job, job["id"])
@@ -87,10 +85,8 @@ async def download_pdf(job_id: str):
         
     result_data = json.loads(job["result_json"])
     
-    reports_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "data", "reports"
-    )
+    from icsi.paths import data_path
+    reports_dir = data_path("reports")
     os.makedirs(reports_dir, exist_ok=True)
     pdf_path = os.path.join(reports_dir, f"report_{job_id}.pdf")
     

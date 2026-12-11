@@ -2,7 +2,7 @@ import json
 import os
 import asyncio
 import time
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), 'config.json')
 

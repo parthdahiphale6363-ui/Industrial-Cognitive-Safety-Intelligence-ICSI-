@@ -2,7 +2,6 @@
 icsi/condition/features.py — Feature extraction for condition state machine.
 """
 import math
-import numpy as np
 from typing import Dict, List, Any, Optional
 
 def get_torso_angle(keypoints: List[List[float]], conf: List[float], min_conf: float = 0.5) -> Optional[float]:

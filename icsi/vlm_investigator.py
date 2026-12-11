@@ -5,7 +5,7 @@ Triggered ONLY for confirmed Level 3 emergencies or ambiguous incidents.
 Provides secondary scene explanation without triggering primary alerts.
 """
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from icsi.groq_service import sentinel_analyze_vision
 
 logger = logging.getLogger("icsi.vlm_investigator")

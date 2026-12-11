@@ -2,9 +2,7 @@
 tests/test_condition.py — Tests for Worker Condition Monitor.
 """
 import pytest
-import os
-import json
-from icsi.condition.features import get_torso_angle, get_head_drop_speed, get_aspect_ratio_inversion, get_motion_displacement
+from icsi.condition.features import get_torso_angle, get_head_drop_speed
 from icsi.condition.state_machine import ConditionStateMachine
 
 def test_get_torso_angle():
@@ -264,3 +262,11 @@ def test_fast_fall_foreshortening():
     speed = get_head_drop_speed(hist, 1.0)
     assert speed < 0.8, f"Speed was {speed}, expected < 0.8"
     assert sm.tracks["WFast"]["state"] == "FALL_DETECTED"
+
+
+def test_condition_alert_description_is_readable():
+    from icsi.condition.alerts import describe_condition_alert
+    d = describe_condition_alert({"type": "WORKER_FALL", "worker_id": "W-001",
+                                  "metadata": {"type": "SUDDEN_FALL", "torso_angle": 63.6, "head_drop_speed": 1.55}})
+    assert d == "Sudden fall of worker W-001 (torso 64° from vertical, head dropped 1.55 body-heights/s)."
+    assert "{" not in describe_condition_alert({"type": "WORKER_FALL", "worker_id": "W-2", "metadata": {"type": "SLUMP_AND_STILL"}})

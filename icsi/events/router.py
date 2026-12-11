@@ -39,7 +39,6 @@ from icsi.events.schema import (
     EventCreate,
     FrameIngest,
     PetRequest,
-    StatusResponse,
     TtcRequest,
     VideoCreate,
 )

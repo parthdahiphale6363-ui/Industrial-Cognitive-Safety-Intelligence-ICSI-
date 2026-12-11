@@ -19,11 +19,9 @@ Tests all 15 required evaluation scenarios:
 15. Worker ID persistence
 """
 import unittest
-import time
-import numpy as np
 
 from icsi.pose_estimator import PoseEstimator
-from icsi.temporal_engine import TemporalEngine, WorkerFrameSnapshot
+from icsi.temporal_engine import TemporalEngine
 from icsi.severity_engine import SeverityEngine
 from icsi.alert_cooldown import AlertCooldownManager
 
@@ -83,7 +81,8 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         fall_pose = {"torso_angle_deg": 78.0, "head_tilt_deg": 10.0, "is_horizontal": True, "aspect_ratio": 1.7}
         events = []
         for t in range(3, 7):
-            events = self.temporal_engine.process_worker_frame("W-004", [100, 300, 320, 400], fall_pose, timestamp=float(t)*0.3)
+            # A fall is reported once, on the frame that confirms it; collect every frame's events.
+            events += self.temporal_engine.process_worker_frame("W-004", [100, 300, 320, 400], fall_pose, timestamp=float(t)*0.3)
 
         fall_alerts = [e for e in events if e["type"] == "FALL"]
         self.assertTrue(len(fall_alerts) > 0, "Rapid drop + horizontal posture should trigger FALL alert.")
@@ -109,7 +108,7 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         bbox = [100, 80, 480, 340]  # width=380, height=260 -> aspect_ratio=1.46
         keypoints = {
             "nose": {"x": 270.0, "y": 185.0, "conf": 0.92},
-            "left_eye": {"x": 255.0, "y": 158.0, "conf": 0.90},
+            "left_eye": {"x": 255.0, "y": 152.0, "conf": 0.90},
             "right_eye": {"x": 300.0, "y": 175.0, "conf": 0.90},
             "left_shoulder": {"x": 200.0, "y": 270.0, "conf": 0.91},
             "right_shoulder": {"x": 360.0, "y": 275.0, "conf": 0.91},
@@ -131,13 +130,14 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
             "aspect_ratio": 1.46,
         }
         events = []
-        for t in range(10):
+        all_types = set()
+        for t in range(20):  # 9.5 s, longer than SLEEPING_CONFIRMATION_SECONDS (8 s)
             events = self.temporal_engine.process_worker_frame("W-SLEEP", bbox, pose, timestamp=float(t) * 0.5)
+            all_types.update(e["type"] for e in events)
 
-        types = [e["type"] for e in events]
-        self.assertNotIn("FALL", types)
-        self.assertNotIn("PROLONGED_LYING", types)
-        self.assertIn("POSSIBLE_SLEEPING", types)
+        self.assertNotIn("FALL", all_types)
+        self.assertNotIn("PROLONGED_LYING", all_types)
+        self.assertIn("POSSIBLE_SLEEPING", [e["type"] for e in events])
 
     def test_entering_frame_crouching_or_bending_not_fall(self):
         # Worker enters frame already bending/crouching in frames 1-3 (no prior upright stance)
@@ -158,8 +158,15 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
             all_types.extend(e["type"] for e in evs)
         self.assertNotIn("FALL", all_types, "Entering frame crouching/bending must not trigger FALL.")
 
+    # Head dropped to shoulder level (nose 5 px above a 120 px-wide shoulder line).
+    HEAD_DROPPED = {
+        "nose": {"x": 210.0, "y": 195.0, "conf": 0.9},
+        "left_shoulder": {"x": 150.0, "y": 200.0, "conf": 0.9},
+        "right_shoulder": {"x": 270.0, "y": 200.0, "conf": 0.9},
+    }
+
     def test_sleeping_stationary_hands_apart_not_suppressed(self):
-        # Hands resting 120px apart on desk/lap, neither wrist moving > 45px over time
+        # Hands resting 120px apart on desk/lap, neither wrist moving over time
         bbox = [100, 80, 320, 340]
         pose = {
             "torso_angle_deg": 8.0,
@@ -169,12 +176,13 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
             "upper_body_only": True,
             "aspect_ratio": 0.85,
             "keypoints": {
+                **self.HEAD_DROPPED,
                 "left_wrist": {"x": 140.0, "y": 290.0, "conf": 0.9},
                 "right_wrist": {"x": 260.0, "y": 292.0, "conf": 0.9},
             },
         }
         events = []
-        for t in range(8):
+        for t in range(18):
             events = self.temporal_engine.process_worker_frame("W-DESK-SLEEP", bbox, pose, timestamp=float(t) * 0.5)
         types = [e["type"] for e in events]
         self.assertIn("POSSIBLE_SLEEPING", types)
@@ -184,7 +192,7 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         # Worker sitting and actively moving right hand (reading/writing) while looking down
         bbox = [100, 80, 320, 340]
         events = []
-        for t in range(8):
+        for t in range(18):
             pose = {
                 "torso_angle_deg": 10.0,
                 "head_tilt_deg": 26.0,
@@ -193,6 +201,7 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
                 "upper_body_only": True,
                 "aspect_ratio": 0.85,
                 "keypoints": {
+                    **self.HEAD_DROPPED,
                     "left_wrist": {"x": 140.0, "y": 290.0, "conf": 0.9},
                     "right_wrist": {"x": 220.0 + (t * 15.0), "y": 280.0, "conf": 0.9},
                 },
@@ -201,6 +210,68 @@ class TestBehaviorEngineScenarios(unittest.TestCase):
         types = [e["type"] for e in events]
         self.assertNotIn("POSSIBLE_SLEEPING", types)
         self.assertNotIn("FALL", types)
+
+    def test_upright_profile_view_still_worker_not_sleeping(self):
+        # Seated worker seen in profile, head up (nose far above shoulders), hands still.
+        # The old head_tilt metric read profile views as 40-88 deg "tilt" and flagged them.
+        bbox = [100, 80, 320, 340]
+        pose = {
+            "torso_angle_deg": 5.0, "head_tilt_deg": 70.0, "is_horizontal": False,
+            "has_real_pose": True, "aspect_ratio": 0.85,
+            "keypoints": {
+                "nose": {"x": 260.0, "y": 120.0, "conf": 0.9},
+                "left_shoulder": {"x": 160.0, "y": 200.0, "conf": 0.9},
+                "right_shoulder": {"x": 230.0, "y": 202.0, "conf": 0.9},
+                "left_wrist": {"x": 150.0, "y": 290.0, "conf": 0.9},
+                "right_wrist": {"x": 240.0, "y": 292.0, "conf": 0.9},
+            },
+        }
+        types = set()
+        for t in range(20):
+            types.update(e["type"] for e in self.temporal_engine.process_worker_frame("W-PROFILE", bbox, pose, timestamp=float(t) * 0.5))
+        self.assertNotIn("POSSIBLE_SLEEPING", types)
+
+    def test_prolonged_rules_wait_for_full_window(self):
+        # Two frames 0.4 s apart must never count as "prolonged" immobility or sleeping.
+        bbox = [100, 80, 320, 340]
+        pose = {"torso_angle_deg": 5.0, "head_tilt_deg": 5.0, "is_horizontal": False, "has_real_pose": True,
+                "keypoints": dict(self.HEAD_DROPPED)}
+        types = set()
+        for t in (0.0, 0.2, 0.4):
+            types.update(e["type"] for e in self.temporal_engine.process_worker_frame("W-NEW", bbox, pose, timestamp=t))
+        self.assertNotIn("PROLONGED_IMMOBILITY", types)
+        self.assertNotIn("POSSIBLE_SLEEPING", types)
+
+    def test_still_upright_worker_is_not_immobile(self):
+        # Standing or sitting still (watching a machine, at a desk) is normal, not "unresponsive".
+        bbox = [100, 80, 320, 340]
+        pose = {"torso_angle_deg": 5.0, "head_tilt_deg": 5.0, "is_horizontal": False, "has_real_pose": True,
+                "keypoints": {"nose": {"x": 210.0, "y": 110.0, "conf": 0.9},
+                              "left_wrist": {"x": 140.0, "y": 290.0, "conf": 0.9}}}
+        types = set()
+        for t in range(24):  # 11.5 s > IMMOBILITY_SECONDS (10 s)
+            types.update(e["type"] for e in self.temporal_engine.process_worker_frame("W-STILL", bbox, pose, timestamp=float(t) * 0.5))
+        self.assertNotIn("PROLONGED_IMMOBILITY", types)
+
+    def test_still_worker_lying_on_floor_is_immobile(self):
+        bbox = [100, 260, 400, 360]  # flat box: lying on the floor
+        pose = {"torso_angle_deg": 80.0, "head_tilt_deg": 5.0, "is_horizontal": True, "has_real_pose": True,
+                "keypoints": {"nose": {"x": 120.0, "y": 300.0, "conf": 0.9},
+                              "left_wrist": {"x": 200.0, "y": 330.0, "conf": 0.9}}}
+        events = []
+        for t in range(24):  # 11.5 s > IMMOBILITY_SECONDS (10 s)
+            events = self.temporal_engine.process_worker_frame("W-FLOOR", bbox, pose, timestamp=float(t) * 0.5)
+        self.assertIn("PROLONGED_IMMOBILITY", [e["type"] for e in events])
+
+    def test_still_body_with_working_hands_not_immobile(self):
+        bbox = [100, 80, 320, 340]
+        types = set()
+        for t in range(24):
+            pose = {"torso_angle_deg": 5.0, "head_tilt_deg": 5.0, "is_horizontal": False, "has_real_pose": True,
+                    "keypoints": {"nose": {"x": 210.0, "y": 110.0, "conf": 0.9},
+                                  "right_wrist": {"x": 200.0 + 40.0 * (t % 2), "y": 250.0, "conf": 0.9}}}
+            types.update(e["type"] for e in self.temporal_engine.process_worker_frame("W-WORK", bbox, pose, timestamp=float(t) * 0.5))
+        self.assertNotIn("PROLONGED_IMMOBILITY", types)
 
 
 if __name__ == "__main__":

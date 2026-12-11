@@ -22,7 +22,7 @@ Both flags default to `false` ensuring zero runtime overhead, no additional impo
 | `ADMIN_TOKEN` | *None* | Shared secret required in `X-Admin-Token` header for feedback, review, and metrics endpoints. If unset, admin endpoints return HTTP 403. |
 | `ICSI_AI_PROVIDER` | `none` | Vision verification provider (`none`, `groq`, `ollama`). |
 | `GROQ_API_KEY` | *None* | API key for Groq vision API (used when `ICSI_AI_PROVIDER=groq`). |
-| `ICSI_GROQ_MODEL` | `llama-3.2-11b-vision-preview` | Vision model identifier for Groq provider. |
+| `ICSI_GROQ_VISION_MODEL` | *(empty)* | Vision-capable Groq model id (`ICSI_GROQ_MODEL` is still read as a fallback). Groq retired `llama-3.2-11b-vision-preview`; set this to a vision model your account lists. |
 | `ICSI_OLLAMA_HOST` | `http://localhost:11434` | Base URL for local Ollama HTTP API. |
 | `ICSI_OLLAMA_MODEL` | `llama3.2-vision` | Model name for local Ollama vision queries. |
 | `ICSI_AI_DAILY_CAP` | `200` | Maximum number of AI verification calls allowed per 24-hour UTC window. |

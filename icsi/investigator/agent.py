@@ -4,7 +4,7 @@ import re
 from typing import List, Dict, Any, Optional
 import groq
 from icsi.investigator.tools import (
-    query_events, get_scene_at, compute_ttc, get_clip, lookup_osha, get_worker_history
+    query_events
 )
 from icsi.events.store import get_event_store
 
@@ -168,9 +168,9 @@ class InvestigatorAgent:
         )
 
         unknown_text = (
-            f"UNKNOWN:\n"
-            f"- Actual physical injury or medical condition cannot be diagnosed from video footage.\n"
-            f"- System does not perform medical diagnosis."
+            "UNKNOWN:\n"
+            "- Actual physical injury or medical condition cannot be diagnosed from video footage.\n"
+            "- System does not perform medical diagnosis."
         )
 
         full_report = f"{observed_text}\n{inferred_text}\n{unknown_text}"

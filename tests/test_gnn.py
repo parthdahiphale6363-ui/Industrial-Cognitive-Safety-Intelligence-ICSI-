@@ -1,9 +1,7 @@
 """
 tests/test_gnn.py — Tests for the Graph Neural Network predictor.
 """
-import pytest
 import networkx as nx
-import torch
 
 from icsi.gnn_model import SimpleGCN
 from icsi.gnn_dataset import generate_synthetic_graph_data

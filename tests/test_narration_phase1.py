@@ -4,7 +4,6 @@ Covers narration_engine, activity_labeler, feedback_store using sample dicts onl
 """
 import os
 import tempfile
-import pytest
 
 from icsi.narration_engine import build_narration
 from icsi.activity_labeler import (
@@ -12,7 +11,6 @@ from icsi.activity_labeler import (
     STANDING,
     WALKING,
     BENDING,
-    CROUCHING,
     LYING,
     STILL,
     UNKNOWN,

@@ -16,17 +16,19 @@
 ## 📑 Table of Contents
 1. [Executive Overview & Paradigm Shift](#-executive-overview--paradigm-shift)
 2. [Key Innovations & Technical Capabilities](#-key-innovations--technical-capabilities)
-3. [System Architecture & Dataflow](#-system-architecture--dataflow)
-4. [Mathematical Formulation](#-mathematical-formulation)
-5. [Repository Structure](#-repository-structure)
-6. [Core Modules Breakdown](#-core-modules-breakdown)
+3. [Detection Capabilities & Validated Results](#-detection-capabilities--validated-results)
+4. [System Architecture & Dataflow](#-system-architecture--dataflow)
+5. [Mathematical Formulation](#-mathematical-formulation)
+6. [Repository Structure](#-repository-structure)
 7. [Installation & Quickstart Guide](#-installation--quickstart-guide)
-8. [API Gateway & WebSocket Reference](#-api-gateway--websocket-reference)
-9. [Mission Control Dashboard Features](#-mission-control-dashboard-features)
-10. [Test Suite & Automated Verification](#-test-suite--automated-verification)
-11. [Grounding Datasets & Performance Targets](#-grounding-datasets--performance-targets)
-12. [Ethical Safeguards & Data Privacy](#-ethical-safeguards--data-privacy)
-13. [License & Acknowledgments](#-license--acknowledgments)
+8. [Configuration Reference](#-configuration-reference)
+9. [API Gateway & WebSocket Reference](#-api-gateway--websocket-reference)
+10. [Mission Control Dashboard Features](#-mission-control-dashboard-features)
+11. [Test Suite & Automated Verification](#-test-suite--automated-verification)
+12. [Grounding Datasets & Performance Targets](#-grounding-datasets--performance-targets)
+13. [Known Limitations & Roadmap](#-known-limitations--roadmap)
+14. [Ethical Safeguards & Data Privacy](#-ethical-safeguards--data-privacy)
+15. [License & Acknowledgments](#-license--acknowledgments)
 
 ---
 
@@ -85,6 +87,46 @@ These legacy methods suffer from four critical operational blind spots:
 * Thread-safe priority min-heap (`heapq`) scheduling emergency dispatch tickets based on severity level ($0 = \text{Critical}$ to $4 = \text{Low}$).
 * Emergency Text-to-Speech (TTS) synthesized audio broadcasts to factory floor PA systems.
 
+### 7. 🧠 Hybrid Detection: Fast Detector + Local Vision-Language Model
+* YOLO runs on every frame; a local **Qwen2.5-VL 3B** model (served by [Ollama](https://ollama.com)) is consulted only when a worker has been still for 3 s, and confirms *asleep vs. awake* from a cropped image. Two agreeing answers ≥ 3 s apart are required.
+* Runs on the same GPU, fully offline: no video leaves the site.
+
+### 8. ⚡ GPU Inference
+* Device selection is automatic (`ICSI_DEVICE=auto`): the first CUDA GPU when PyTorch has CUDA, else CPU.
+* On a GPU the person/phone pass uses `yolov8m` (finds a phone held at the ear in 23/23 test frames vs. 0/23 for `yolov8n`); models are warmed up at server start so a live camera's first seconds run at full speed.
+
+---
+
+## 🎯 Detection Capabilities & Validated Results
+
+| Event | Trigger | Severity |
+| :--- | :--- | :--- |
+| `FALL` | Box top drops ≥ 40 % of standing height within 1.05 s with feet grounded, then settles flat (w/h ≥ 1.0 and 1.4× flatter) within 2.5 s | 3 · Emergency |
+| `FIRE_HAZARD` | Bright flame core + frame-to-frame flicker (camera motion removed) + region anchored over most recent frames | 3 · Emergency |
+| `DISTRESS_CALL` | Voice keywords ("help", "fire", "worker down") via Web Audio + fuzzy matching | 3 · Emergency |
+| `WORKER_DOWN` | Person lying on the floor and still in ≥ 70 % of the window, no fall observed | 2 · Safety alert |
+| `POSSIBLE_SLEEPING` | Stillness + head-down/reclined posture + no phone in view, confirmed by the local vision model on live streams | 2 · Safety alert |
+| `CELL_PHONE_USE` | Phone (conf ≥ 0.40) inside/next to the person near hands or head, sustained over frames; hand-to-ear pose for calls | 2 · Safety alert |
+| `ZONE_INTRUSION` | Worker enters a polygon drawn on the camera view | 2 · Safety alert |
+| `NO-Hardhat` / `NO-Vest` / `NO-Mask` | Missing item seen across several frames | 1 · Violation |
+
+**Fall-rule safeguards:** bending, crouching and sitting never satisfy both stages; a fall is cancelled if the person gets back up; upper-body close-ups are never used as the standing reference; a person falling out of the bottom of the frame is still reported; when the tracker assigns a new ID mid-fall, the new track inherits the old track's recent history only if its box is centred over the old one, and one fall is reported once.
+
+### Validated results
+
+Falls are from the public **UR Fall Detection Dataset** (front camera, 640×480); the rule was tuned on one set of clips and checked on a separate held-out set.
+
+| Test | Result |
+| :--- | :--- |
+| Falls, tuning set, 6 and 10 fps | 10 / 10 detected |
+| Everyday activities (walk, sit, bend, lie on bed), tuning set | 0 / 10 false falls |
+| Falls, held-out set, 10 fps | 8 / 9 detected (miss: person falls out of view) |
+| Everyday activities, held-out set | 0 / 10 false falls |
+| Live webcam (browser → API), fall clip, 3 runs | 6 / 6 falls detected |
+| Live webcam: sleeping worker / phone call / injured worker on floor | `POSSIBLE_SLEEPING` / `CELL_PHONE_USE` / `WORKER_DOWN` (no false fall) |
+| Vision-model sleep check on cropped images | 14 / 14 correct |
+| Inference on RTX 4050 Laptop GPU | 17 ms per YOLO pass (48 ms on CPU); ≈ 90 ms per live frame round trip (~10 fps) |
+
 ---
 
 ## 🏗️ System Architecture & Dataflow
@@ -134,7 +176,7 @@ flowchart TD
 
     subgraph PRESENTATION ["6. Mission Control & Emergency Dispatch"]
         WS["WebSocket Broadcaster"]
-        DASH["Cyberpunk SPA Dashboard (Canvas Heatmaps)"]
+        DASH["Web Dashboard (Canvas Overlays & Heatmaps)"]
         AUDIO_TRIAGE["Voice Distress Min-Heap Queue"]
         TTS["Audio Broadcast (TTS)"]
         MIC --> AUDIO_TRIAGE
@@ -186,18 +228,25 @@ Industrial-Cognitive-Safety-Intelligence-ICSI/
 │   ├── alert_triage.py               # Fuzzy keyword matching & Priority Min-Heap
 │   ├── api_gateway.py                # FastAPI REST & WebSocket server
 │   ├── baseline_risk_engine.py       # Physics, Euclidean proximity, and TTC vectors
+│   ├── fire_detector.py              # Flame detection: bright core + flicker + anchoring
 │   ├── groq_service.py               # Groq Cloud LLM, Whisper STT, TTS, & Vision API
+│   ├── incident_engine.py            # Per-frame orchestration: rules, fire, emergencies
+│   ├── inference_device.py           # GPU/CPU selection, model size, predict kwargs
 │   ├── multimodal_rag_compliance.py  # Local FAISS vector store & Sentence-Transformers
 │   ├── pose_estimator.py             # 17-keypoint pose estimation & posture analysis
 │   ├── ppe_analyzer.py               # HSV color profiling & multi-signal PPE ensemble
 │   ├── scene_graph_builder.py        # Spatio-Temporal Scene Graph relational builder
+│   ├── severity_engine.py            # 3-level severity mapping for every event type
+│   ├── streams.py                    # Per-camera stream context (tracker, state)
+│   ├── temporal_engine.py            # Fall, worker-down, sleeping and phone rules over time
 │   ├── tracker.py                    # ByteTrack multi-object temporal tracking
+│   ├── vision_confirm.py             # Local vision-model (Ollama) sleep confirmation
 │   ├── violation_store.py            # Local JSON violation persistence layer
 │   ├── ws_broadcaster.py             # Real-time WebSocket event broadcaster
 │   └── yolo_detector.py              # YOLOv8 PPE detector with CLAHE pre-processing
 ├── static/                           # Mission Control Dashboard Frontend
-│   ├── app.js                        # Client application logic, TF.js, & WebSocket handler
-│   ├── style.css                     # Cyberpunk dark design system & responsive layout
+│   ├── app.js                        # Client logic: camera capture, overlays, WebSocket handler
+│   ├── style.css                     # Industrial console design system & responsive layout
 │   ├── index.html                    # Single-Page Application (SPA) layout
 │   ├── audio-processor.js            # Web Audio API worklet for voice distress capture
 │   └── data-privacy.html             # Worker data protection and GDPR compliance page
@@ -208,9 +257,11 @@ Industrial-Cognitive-Safety-Intelligence-ICSI/
 │   ├── test_cell_phone_and_severity.py # Mobile distraction and severity scoring tests
 │   ├── test_condition.py             # Condition rule compiler & state machine tests
 │   ├── test_dashboard_api.py         # Dashboard REST endpoint unit tests
+│   ├── test_fall_tracking_and_worker_down.py # Real-fall series, ID-switch hand-off, bending
 │   ├── test_investigator.py          # LLM forensic investigator & verifier tests
 │   ├── test_tiebreak.py              # Alert queue priority tie-breaking unit test
-│   └── ...                           # Over 90+ automated test specifications
+│   ├── test_vision_confirm.py        # Vision-model sleep confirmation logic
+│   └── ...                           # 209 automated tests in total
 ├── docs/                             # Architecture blueprints & technical notes
 ├── requirements.txt                  # Python dependencies manifest
 ├── feature_flags.json                # Dynamic runtime capability feature toggles
@@ -227,7 +278,7 @@ Industrial-Cognitive-Safety-Intelligence-ICSI/
 ### Prerequisites
 * **Python**: 3.10, 3.11, or 3.12
 * **Operating System**: Windows 10/11, Ubuntu 20.04+, or macOS
-* **Hardware**: GPU recommended (NVIDIA CUDA 11.8+) for live YOLO inference; CPU fully supported via lightweight fallbacks.
+* **Hardware**: NVIDIA GPU strongly recommended for live detection (tested on an RTX 4050 Laptop GPU, CUDA 13.2). CPU works, but at ~4 fps fast falls can be missed.
 
 ### Step 1: Clone the Repository
 ```bash
@@ -252,8 +303,23 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
+#### NVIDIA GPU (recommended)
+`pip install -r requirements.txt` installs the CPU build of PyTorch on Windows. With an NVIDIA GPU, replace it with the CUDA build that matches your driver (`nvidia-smi` shows the highest CUDA version the driver supports), e.g. for CUDA 13.2:
+```bash
+pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu132
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+The server picks the GPU automatically (`ICSI_DEVICE=auto`) and then uses the larger `yolov8m` COCO model for people and phones (downloaded on first use). `/health` reports the device under `engines.inference_device`.
+
+#### Local vision model (optional, recommended)
+Sleep detection on live cameras is confirmed by a local vision-language model. Install [Ollama](https://ollama.com/download), then:
+```bash
+ollama pull qwen2.5vl:3b
+```
+Set `ICSI_OLLAMA_MODEL=qwen2.5vl:3b` in `.env` (see `.env.example`). Without Ollama the platform still runs; sleep detection then relies on the pose and stillness rules only.
+
 ### Step 4: Configure Environment Variables (Optional)
-To enable Groq Cloud ultra-fast LLM reasoning, speech-to-text, and automated investigations, set your API key:
+Copy `.env.example` to `.env` and fill in what you need. To enable Groq Cloud LLM reasoning, speech-to-text, and automated investigations, set your API key:
 ```bash
 # Windows (PowerShell)
 $env:GROQ_API_KEY="gsk_your_groq_api_key_here"
@@ -276,7 +342,7 @@ This script initializes the scene graph, executes kinematic TTC risk calculation
 ### Step 6: Launch the Web Platform
 Start the FastAPI server via Uvicorn:
 ```bash
-uvicorn icsi.api_gateway:app --reload --host 127.0.0.1 --port 8000
+python -m uvicorn icsi.api_gateway:app --host 127.0.0.1 --port 8000
 ```
 Or execute the automated batch launcher on Windows:
 ```cmd
@@ -290,31 +356,57 @@ Open your browser and navigate to:
 
 ---
 
+## ⚙️ Configuration Reference
+
+All settings are environment variables, read from `.env` (template: `.env.example`).
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `GROQ_API_KEY` | empty | Groq Cloud key for reports, briefings, speech-to-text |
+| `ICSI_DEVICE` | `auto` | `auto`, `cuda`, `cuda:N` or `cpu` |
+| `ICSI_HALF` | `0` | `1` = FP16 on the GPU (faster, tiny numeric differences) |
+| `ICSI_COCO_MODEL` | `auto` | Person/phone weights: `auto` = `yolov8m` on GPU, `yolov8n` on CPU, or a file name |
+| `ICSI_WARMUP` | `1` | Load and run YOLO + pose once at start-up |
+| `ICSI_OLLAMA_MODEL` | `qwen2.5vl:3b` | Local vision model used for sleep confirmation |
+| `ICSI_VISION_CONFIRM` | `1` | `0` turns the local vision check off |
+| `ADMIN_TOKEN` | — | Admin API token; set a long random value in production |
+
+Feature phases (event store, investigation, rules, etc.) are toggled in `feature_flags.json`.
+
+---
+
 ## 📡 API Gateway & WebSocket Reference
 
 The API Gateway exposes REST and WebSocket interfaces for enterprise integration:
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/health` | System health check, component status, and active violation stats |
-| `POST` | `/api/detect-yolo` | Server-side YOLOv8 + Pose + ByteTrack inference on base64 image frames |
+| `GET` | `/health` | Health check, component status, inference device (GPU/CPU) |
+| `POST` | `/api/detect-yolo` | Main detection endpoint: YOLOv8 + pose + tracking + behaviour rules on a base64 frame (`stream_id`, optional `media_time`) |
+| `POST` | `/api/process_video` | Upload a video for background whole-video analysis |
+| `POST` | `/api/tracker/reset` | Reset tracking state for a stream |
 | `POST` | `/api/analyze-ppe` | Ensemble multi-signal PPE compliance verification |
 | `GET` | `/api/violations` | Query logged violations with date range, zone, and search filters |
 | `POST` | `/api/violations` | Create violation log and trigger automated Groq AI remediation |
-| `POST` | `/api/investigate` | Trigger autonomous LLM investigator report on recorded incidents |
+| `GET` | `/api/emergencies` | Active emergencies (falls, fire, distress) |
+| `POST` | `/api/emergencies/{id}/investigate` | AI investigation report for an emergency |
+| `POST` | `/api/emergencies/{id}/acknowledge` | Acknowledge an emergency (`/dismiss` to dismiss) |
 | `POST` | `/api/detection-pattern` | Generate 30-second situational briefing and supervisor advisories |
 | `POST` | `/api/audio-distress` | Ingest worker audio, transcribe with Whisper, and dispatch distress ticket |
 | `GET` | `/api/emergency-alerts` | Retrieve priority min-heap active emergency alerts |
 | `PATCH`| `/api/emergency-alerts/{id}` | Update alert status (`Open` $\to$ `Acknowledged` $\to$ `Resolved`) |
 | `POST` | `/api/tts` | Convert emergency broadcast text into spoken MP3 audio stream |
 | `POST` | `/query-regulation` | Direct FAISS vector search across indexed OSHA & ISO standards |
-| `WS` | `/ws/alerts` | Real-time bi-directional WebSocket stream for live incident broadcasts |
+| `WS` | `/ws/events` | Real-time WebSocket stream of alerts and risk updates |
 
 ---
 
 ## 🖥️ Mission Control Dashboard Features
 
-The web frontend provides an enterprise Single Page Application (SPA) designed with a **Cyberpunk Industrial Aesthetic**:
+The web frontend is a framework-free Single Page Application with a dark **industrial console** design (IBM Plex type, one amber accent; red/orange/green reserved for severity and status). Pages: **Dashboard, Live Detection, CCTV Monitor, Video Upload & Analysis, Violations, Workers & Officers, Accident Analytics**.
+
+* 📷 **Live Detection**: browser webcam → server detection at ~10 fps on a GPU; boxes, worker IDs and events drawn over the video; a status row shows GPU/CPU and round-trip time.
+* 🎞️ **Video Upload & Analysis**: upload an `.mp4`, get every event with its video timestamp and an AI-written summary.
 
 * 🗺️ **Spatio-Temporal Canvas Heatmap**: Visualizes worker trajectories, motion trails, safe walking corridors, and danger zones in real-time.
 * 🎥 **Multi-Camera CCTV Matrix**: Monitor multiple camera zones (1x1, 2x2, 3x3 layouts) with RTSP/MJPEG proxy integration.
@@ -330,8 +422,14 @@ The web frontend provides an enterprise Single Page Application (SPA) designed w
 The repository includes a comprehensive, modular test suite covering unit, behavioral, and integration testing:
 
 ```bash
+# Run the whole suite (209 passed, 2 skipped)
+python -m pytest -q
+
 # Run all unit and smoke tests
 pytest tests/test_smoke.py tests/test_tiebreak.py tests/test_behavior_engine.py
+
+# Fall, worker-down and vision-confirmation tests
+pytest tests/test_fall_tracking_and_worker_down.py tests/test_vision_confirm.py
 
 # Run condition compiler and severity tests
 pytest tests/test_cell_phone_and_severity.py tests/test_condition.py
@@ -342,7 +440,8 @@ pytest tests/test_dashboard_api.py
 
 ### Verified Test Suites:
 * ✅ **Perception & Tracking**: Verified worker tracking continuity and bounding box confidence scaling.
-* ✅ **Posture & Fall State Machine**: Validates rapid fall detection, slow collapse slumping, and cell phone distraction posture.
+* ✅ **Fall Detection**: Real UR-Fall box series (full and half frame rate), bending is not a fall, tracker ID switch mid-fall, new ID beside a person does not inherit history.
+* ✅ **Sleeping & Phone**: Stillness, posture, phone-blocks-sleep, and vision-model confirmation with a fake model.
 * ✅ **Alert Triage Min-Heap**: Verifies priority ordering and timestamp tie-breaking under high-concurrency alert flooding.
 * ✅ **DSL & Rule Compiler**: Tests compilation of natural language safety constraints into executable AST state machines.
 * ✅ **Investigator Verifier**: Validates strict anti-hallucination citation checks against recorded database events.
@@ -357,11 +456,22 @@ To maintain rigorous scientific grounding, the perception and relational layers 
 2. **CPPE-5 (Industrial & Medical PPE)**: Multi-class benchmark for hard hats, coveralls, face shields, gloves, and masks.
 3. **Ultralytics Construction-PPE**: High-occlusion, low-light PPE verification baselines.
 
-### Target Performance Metrics:
+### Target Performance Metrics (research targets, not yet measured; measured results are in [Validated results](#validated-results)):
 * **Perception Target**: $mAP_{50-95} \ge 88\%$ for multi-class industrial PPE and worker localization.
 * **Temporal Tracking Target**: $\text{MOTA} \ge 82\%$ (Multi-Object Tracking Accuracy on ByteTrack).
 * **Risk Prediction Accuracy**: $\text{F1-Score} \ge 92\%$ for dangerous proximity and TTC classifications.
 * **Edge Inference Latency**: $\le 45\text{ ms}$ per frame budget (benchmarked on NVIDIA Jetson Orin AGX profile).
+
+---
+
+## 🚧 Known Limitations & Roadmap
+
+* A fall where the person drops out of the camera view before landing can be missed (1 of 9 held-out falls).
+* CPU-only machines (~4 fps) miss most fast falls; use a GPU.
+* A phone fully hidden in the hand cannot be detected.
+* Not yet measured on long real-site footage with crowds and occlusion; a pilot on 1–2 hours of real footage is the next step.
+* Scene graphs, GNN risk prediction, digital twin and the natural-language rule engine are present but disabled in `feature_flags.json` until validated.
+* Planned: seconds-ahead prediction (trajectory → time-to-zone-entry, unsteady-gait fall risk), Docker packaging, role-based logins, mobile/SMS alerts, multi-camera re-identification.
 
 ---
 
@@ -370,7 +480,7 @@ To maintain rigorous scientific grounding, the perception and relational layers 
 The ICSI framework is built according to the **Privacy by Design** standard for workplace safety:
 * **No Facial Recognition**: The system explicitly does not perform biometric facial recognition or worker identity fingerprinting.
 * **Symbolic Scene Graph Storage**: High-risk cameras can be configured to discard raw video frames immediately after inference, storing only abstract mathematical scene graph coordinates ($G_t$).
-* **Edge Processing**: Video feeds are processed entirely on-premises on local edge gateways to eliminate unauthorized third-party cloud streaming.
+* **Edge Processing**: Video feeds are processed entirely on-premises (YOLO, pose and the Qwen2.5-VL vision check all run locally); only report text is sent to Groq Cloud, and only when a key is configured.
 * **Auditable Explainability**: All automated alerts provide transparent mathematical derivations (distance, velocity vectors, and OSHA standard clauses), preventing arbitrary or discriminatory safety flagging.
 
 ---

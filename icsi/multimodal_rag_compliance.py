@@ -1,4 +1,3 @@
-import os
 from typing import List, Dict, Any
 try:
     from langchain_community.vectorstores import FAISS

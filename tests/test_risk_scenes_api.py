@@ -12,28 +12,75 @@ from fastapi.testclient import TestClient
 
 from icsi.api_gateway import app
 from icsi.fire_detector import get_fire_detector
-from icsi.incident_engine import get_incident_engine
 from icsi.yolo_detector import get_detector
 
 
+def _flame_frame(rng, h=240, w=320, cx=160, cy=150):
+    """Procedural flickering flame: red outer, orange body, near-white core; shape jitters each frame."""
+    import cv2
+    img = np.full((h, w, 3), 45, np.uint8)
+    for color, r in (((10, 50, 210), 55), ((20, 140, 250), 38), ((200, 245, 255), 16)):
+        for _ in range(4):
+            rr = int(r * rng.uniform(0.6, 1.25))
+            ox, oy = rng.integers(-9, 10, 2)
+            cv2.ellipse(img, (cx + int(ox), cy + int(oy) - rr // 3), (max(3, rr // 2), rr), 0, 0, 360, color, -1)
+    return cv2.GaussianBlur(img, (5, 5), 0)
+
+
+def _static_orange_frame(h=240, w=320):
+    img = np.full((h, w, 3), 45, np.uint8)
+    img[80:160, 100:200] = [20, 120, 240]  # BGR orange, like a hi-vis vest or painted machine
+    return img
+
+
 def test_fire_detector_flame_detection():
-    detector = get_fire_detector()
+    from icsi.fire_detector import FireDetector
+    detector = FireDetector()
 
     # Black canvas - no fire
-    black_img = np.zeros((200, 200, 3), dtype=np.uint8)
-    res_black = detector.detect(black_img)
+    res_black = detector.detect(np.zeros((200, 200, 3), dtype=np.uint8), stream_id="black")
     assert res_black["has_fire"] is False
     assert len(res_black["bboxes"]) == 0
 
-    # Synthetic bright flame patch (bright orange/red RGB=(240, 120, 20) -> BGR=(20, 120, 240))
-    flame_img = np.zeros((200, 200, 3), dtype=np.uint8)
-    flame_img[50:100, 50:100] = [20, 120, 240]  # BGR
+    # Flickering flame is confirmed once it has burned ~1 s (frames 0.2 s apart without
+    # timestamps: flicker history + CONFIRM_SPAN_S) and stays confirmed
+    rng = np.random.default_rng(0)
+    results = [detector.detect(_flame_frame(rng), stream_id="flame") for _ in range(12)]
+    first = next(i for i, r in enumerate(results) if r["has_fire"])
+    assert first <= 10
+    assert all(r["has_fire"] for r in results[first:])
+    confirmed = results[-1]
+    assert confirmed["confidence"] >= 0.65
+    assert confirmed["hazard_type"] == "FLAME"
+    assert len(results[first]["bboxes"]) > 0
 
-    res_flame = detector.detect(flame_img)
-    assert res_flame["has_fire"] is True
-    assert res_flame["confidence"] >= 0.65
-    assert len(res_flame["bboxes"]) > 0
-    assert res_flame["hazard_type"] == "FLAME"
+
+def test_fire_detector_ignores_static_flame_coloured_objects():
+    """Orange/red PPE, machinery and warning paint never flicker: no fire, even on a panning camera."""
+    import cv2
+    from icsi.fire_detector import FireDetector
+    detector = FireDetector()
+
+    assert not any(detector.detect(_static_orange_frame(), stream_id="orange")["has_fire"] for _ in range(12))
+
+    helmet = np.full((240, 320, 3), 60, np.uint8)
+    cv2.ellipse(helmet, (160, 120), (50, 35), 0, 180, 360, (20, 30, 230), -1)
+    cv2.circle(helmet, (145, 100), 6, (235, 240, 255), -1)  # specular highlight
+    assert not any(detector.detect(helmet, stream_id="helmet")["has_fire"] for _ in range(12))
+
+    wide = np.full((240, 520, 3), 45, np.uint8)
+    wide[80:160, 200:300] = [20, 120, 240]
+    assert not any(detector.detect(wide[:, i * 15:i * 15 + 320].copy(), stream_id="pan")["has_fire"] for i in range(12))
+
+
+def test_fire_detector_state_is_per_stream():
+    from icsi.fire_detector import FireDetector
+    detector = FireDetector()
+    rng = np.random.default_rng(1)
+    for _ in range(8):
+        detector.detect(_flame_frame(rng), stream_id="cam-fire")
+    assert detector.detect(_flame_frame(rng), stream_id="cam-fire")["has_fire"] is True
+    assert detector.detect(_static_orange_frame(), stream_id="cam-other")["has_fire"] is False
 
 
 def test_yolo_detector_cell_phone_rule():
@@ -52,16 +99,14 @@ def test_yolo_detector_cell_phone_rule():
 
 
 def test_incident_engine_risk_badges_and_fire():
-    engine = get_incident_engine()
-
-    # Image with bright flame patch
-    img = np.zeros((300, 300, 3), dtype=np.uint8)
-    img[40:120, 40:120] = [15, 130, 250]  # Flame BGR
+    from icsi.incident_engine import IncidentEngine
+    engine = IncidentEngine()
+    get_fire_detector().reset("Fire Test Zone")
 
     mock_workers = [
         {
             "worker_id": "W-901",
-            "bbox": [50.0, 50.0, 150.0, 250.0],
+            "bbox": [250.0, 20.0, 310.0, 140.0],
             "confidence": 0.88,
             "compliant": True,
             "missing_ppe": [],
@@ -69,12 +114,16 @@ def test_incident_engine_risk_badges_and_fire():
         }
     ]
 
-    res = engine.process_frame_workers(
-        image=img,
-        tracked_workers=mock_workers,
-        zone="Live Camera",
-        frame_id=1,
-    )
+    rng = np.random.default_rng(2)
+    res = {}
+    for i in range(10):
+        res = engine.process_frame_workers(
+            image=_flame_frame(rng),
+            tracked_workers=[dict(w) for w in mock_workers],
+            zone="Fire Test Zone",
+            frame_id=i,
+            timestamp=1000.0 + i * 0.2,
+        )
 
     assert "processed_workers" in res
     assert len(res["processed_workers"]) == 1
@@ -85,12 +134,19 @@ def test_incident_engine_risk_badges_and_fire():
     assert "risk_badges" in worker
     assert isinstance(worker["risk_badges"], list)
 
-    # Verify fire hazard was detected and escalated to active emergencies
+    # Flickering flame confirmed and escalated to active emergencies
     assert "fire_hazard" in res
     assert res["fire_hazard"].get("has_fire") is True
-    assert len(res["active_emergencies"]) >= 1
     fire_emergencies = [e for e in res["active_emergencies"] if e.get("type") == "FIRE_HAZARD"]
     assert len(fire_emergencies) >= 1
+
+    # Disabling the fire rule turns fire detection off
+    off = engine.process_frame_workers(
+        image=_flame_frame(rng), tracked_workers=[dict(w) for w in mock_workers],
+        zone="Fire Test Zone", frame_id=99, timestamp=1003.0, rules={"fire": False},
+    )
+    assert off["fire_hazard"]["has_fire"] is False
+    assert not [e for e in off["active_emergencies"] if e.get("type") == "FIRE_HAZARD"]
 
 
 def test_api_detect_yolo_with_risk_rules():
@@ -131,3 +187,20 @@ def test_api_detect_yolo_with_risk_rules():
     assert "emergencies" in data
     assert "safety_alerts" in data
     assert "routine_violations" in data
+
+
+def test_fire_confirmation_is_time_based_not_frame_based():
+    """At 10 fps a sustained flame confirms, but a flame-like burst shorter than a second does not."""
+    from icsi.fire_detector import FireDetector
+    rng = np.random.default_rng(2)
+    detector = FireDetector()
+    dark = np.full((240, 320, 3), 40, np.uint8)
+    # 0.6 s of flicker (6 frames at 10 fps) between static frames: like a lit patch briefly occluded
+    seq = [dark] * 5 + [_flame_frame(rng) for _ in range(6)] + [dark] * 10
+    results = [detector.detect(f, stream_id="burst", timestamp=100.0 + i * 0.1) for i, f in enumerate(seq)]
+    assert not any(r["has_fire"] for r in results)
+
+    results = [detector.detect(_flame_frame(rng), stream_id="sustained", timestamp=200.0 + i * 0.1) for i in range(25)]
+    first = next(i for i, r in enumerate(results) if r["has_fire"])
+    assert 0.9 <= first * 0.1 <= 1.6           # confirmed after about a second of burning
+    assert all(r["has_fire"] for r in results[first:])

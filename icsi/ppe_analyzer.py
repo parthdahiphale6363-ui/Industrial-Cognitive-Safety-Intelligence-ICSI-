@@ -4,7 +4,6 @@ Multi-signal ensemble: zone color (HSV), person detection confidence,
 temporal smoothing, and OSHA compliance mapping.
 """
 from typing import Dict, List, Any, Optional
-import math
 
 # OSHA / ANSI reference map
 PPE_STANDARDS = {

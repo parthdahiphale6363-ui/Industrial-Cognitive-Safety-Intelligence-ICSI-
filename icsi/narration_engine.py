@@ -6,7 +6,7 @@ data that was actually measured/detected by the system. Never invents facts.
 """
 import logging
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 logger = logging.getLogger("icsi.narration_engine")
 
@@ -165,6 +165,7 @@ def _event_type_to_description(event_type: str) -> str:
         "FALL": "possible fall detected",
         "COLLAPSE": "possible collapse detected",
         "PROLONGED_LYING": "prolonged lying on ground",
+        "WORKER_DOWN": "worker down on the floor",
         "PROLONGED_IMMOBILITY": "prolonged immobility detected",
         "POSSIBLE_SLEEPING": "possible sleeping or drowsiness",
         "ABNORMAL_POSTURE": "abnormal posture detected",

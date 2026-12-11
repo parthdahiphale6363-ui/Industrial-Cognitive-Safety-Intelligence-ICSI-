@@ -8,7 +8,7 @@ Enforces:
 4. Incident ID Result Cache (deduplication).
 5. Graceful shutdown.
 """
-from datetime import datetime, date
+from datetime import date
 import logging
 import os
 import queue

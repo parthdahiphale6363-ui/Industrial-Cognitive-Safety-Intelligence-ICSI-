@@ -6,7 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class GraphConvolution(nn.Module):
-    """
+    r"""
     Simple GCN layer: H^(l+1) = \sigma( D^{-0.5} A D^{-0.5} H^{(l)} W^{(l)} )
     Assumes `adj` is already normalized as D^{-0.5} A D^{-0.5}.
     """

@@ -1,5 +1,4 @@
 import sqlite3
-import json
 import os
 from icsi.investigator.agent import Verifier
 
@@ -17,7 +16,7 @@ def main():
     fall_type = row[1]
     fall_desc = row[2]
     
-    print(f"--- REAL EVENT DATA ---")
+    print("--- REAL EVENT DATA ---")
     print(f"ID: {fall_id}")
     print(f"TYPE: {fall_type}")
     print(f"DESC: {fall_desc}")

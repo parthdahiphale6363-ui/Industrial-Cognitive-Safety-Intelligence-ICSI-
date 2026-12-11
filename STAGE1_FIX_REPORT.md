@@ -57,3 +57,4 @@ Command run on branch `fix/icsi-critical-detection`:
 3. **PPE Smoothing & HSV Fallbacks:** No multi-frame PPE hysteresis in `/api/detect-yolo`; HSV fallback profiles still cause false positives on white walls/dark hair and miss dark/grey hardhats.
 4. **Security & Dependencies:** Destructive/control endpoints in `api_gateway.py` remain unauthenticated; `/api/proxy-stream` lacks SSRF validation; `requirements.txt` has mixed UTF-8/UTF-16LE encoding and missing entries (`python-dotenv`, `sqlalchemy`).
 5. **Architecture & Risk Conflicts:** `BaselineRiskEngine` head-on collision `cos_theta` bug, `PredictiveRiskEngine` `check_zone_burst()` double mutation, incompatible severity taxonomies (`assistant/tools.py` vs `IncidentEngine`), `static/app.js` `loadDatabaseViolations()` schema mismatch, and WebSocket `/ws/events` unused by frontend.
+

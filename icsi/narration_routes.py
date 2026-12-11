@@ -11,8 +11,7 @@ Auth:
 - 403 if ADMIN_TOKEN is not set on the server.
 """
 import logging
-import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
@@ -44,12 +43,8 @@ def get_cached_incident(incident_id: str) -> Optional[Dict[str, Any]]:
 
 def verify_admin(x_admin_token: Optional[str] = Header(None)) -> bool:
     """Verify X-Admin-Token against ADMIN_TOKEN environment variable."""
-    expected = os.environ.get("ADMIN_TOKEN")
-    if not expected:
-        raise HTTPException(status_code=403, detail="ADMIN_TOKEN not configured on server")
-    if not x_admin_token or x_admin_token != expected:
-        raise HTTPException(status_code=401, detail="Invalid admin token")
-    return True
+    from icsi.security import require_admin
+    return require_admin(x_admin_token)
 
 
 class FeedbackPayload(BaseModel):

@@ -1,11 +1,11 @@
 {
-  "_comment": "Feature flags for ICSI platform. All flags default to false (OFF). Enable per-feature after the corresponding phase is approved and tested.",
+  "_comment": "Feature flags for ICSI platform. phase1_events and phase2_investigation are on because the bundled UI uses them; other phases stay off until approved and tested.",
   "_version": "0.1.0",
   "_last_updated": "2026-09-27",
 
   "phase1_events": {
     "_description": "Phase 1: SQLite event store, scene-graph export, hash chain",
-    "enabled": false,
+    "enabled": true,
     "sqlite_db_path": "data/icsi_events.db",
     "hash_chain_enabled": true,
     "scene_graph_export_enabled": false,
@@ -15,7 +15,7 @@
 
   "phase2_investigation": {
     "_description": "Phase 2: Background whole-video processing, worker-wise reports, PDF export",
-    "enabled": false,
+    "enabled": true,
     "adaptive_frame_sampling": false,
     "face_blur_on_export": true,
     "track_stitching_enabled": false,

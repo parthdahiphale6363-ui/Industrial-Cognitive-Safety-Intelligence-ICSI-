@@ -1,15 +1,21 @@
 import os
+
 import groq
+
+from icsi.groq_service import REASONING_MODEL
 
 def generate_python_ast(rule_text: str) -> str:
     """
     Takes a natural language safety rule and compiles it into 
     executable Python AST representation (or Python code string)
-    using Groq's LLaMA 3 70b.
+    using a Groq text model (icsi.groq_service.REASONING_MODEL).
+
+    Raises RuntimeError when the key is missing or the model call fails, so callers can
+    report a real error instead of returning an error message as "code".
     """
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
-        return "# Error: GROQ_API_KEY not found in environment.\n# Cannot compile natural language to code."
+        raise RuntimeError("GROQ_API_KEY is not configured.")
     
     client = groq.Groq(api_key=api_key)
     
@@ -31,7 +37,7 @@ else:
     try:
         response = client.chat.completions.create(
             messages=[{"role": "user", "content": prompt}],
-            model="llama3-70b-8192",
+            model=REASONING_MODEL,
             temperature=0.0
         )
         code = response.choices[0].message.content.strip()
@@ -45,4 +51,4 @@ else:
             
         return code.strip()
     except Exception as e:
-        return f"# Error during compilation: {str(e)}"
+        raise RuntimeError(f"Rule compilation failed: {e}") from e

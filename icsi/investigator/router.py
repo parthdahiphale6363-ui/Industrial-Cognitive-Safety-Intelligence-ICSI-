@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 import groq
-from icsi.investigator.agent import InvestigatorAgent, Verifier
+from icsi.investigator.agent import InvestigatorAgent
 
 investigator_router = APIRouter()
 

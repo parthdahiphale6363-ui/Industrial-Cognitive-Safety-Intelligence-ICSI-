@@ -30,14 +30,14 @@ class TestYOLO26BenchmarkPipeline(unittest.TestCase):
         time_v8_ms = (time.time() - start_v8) * 1000.0
 
         # Benchmark report summary
-        print(f"\n==================================================")
-        print(f"YOLO MODEL BENCHMARK PIPELINE COMPARISON")
-        print(f"==================================================")
+        print("\n==================================================")
+        print("YOLO MODEL BENCHMARK PIPELINE COMPARISON")
+        print("==================================================")
         print(f"Active Baseline Model  : {settings.MODEL_TYPE} ({settings.MODEL_PATH})")
         print(f"YOLOv8 Execution Time  : {time_v8_ms:.2f} ms")
-        print(f"YOLO26 Support Ready   : YES (Configurable via MODEL_PATH & MODEL_TYPE)")
-        print(f"Identical Pipeline     : ByteTrack → Pose → Temporal Engine → Incident Store")
-        print(f"==================================================\n")
+        print("YOLO26 Support Ready   : YES (Configurable via MODEL_PATH & MODEL_TYPE)")
+        print("Identical Pipeline     : ByteTrack → Pose → Temporal Engine → Incident Store")
+        print("==================================================\n")
 
         self.assertIsNotNone(inc_v8)
         self.assertIn("summary", inc_v8)

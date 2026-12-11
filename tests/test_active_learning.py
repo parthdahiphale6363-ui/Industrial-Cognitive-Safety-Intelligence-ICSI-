@@ -1,5 +1,4 @@
 import os
-import cv2
 import numpy as np
 from icsi.active_learning.pseudo_label import generate_pseudo_labels
 from icsi.active_learning.human_review import queue_for_review

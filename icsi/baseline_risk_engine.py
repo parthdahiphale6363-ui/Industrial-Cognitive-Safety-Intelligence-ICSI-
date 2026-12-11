@@ -1,5 +1,5 @@
 import math
-from typing import Dict, List, Any, Tuple
+from typing import Dict, Any, Tuple
 import networkx as nx
 
 class BaselineRiskEngine:
@@ -113,13 +113,19 @@ class BaselineRiskEngine:
                 # Temporal trajectory component
                 ttc = self.calculate_ttc(w_centroid, w_velocity, m_centroid, m_velocity)
                 
-                # Compute velocity alignment cosine
-                v_w_mag = math.sqrt(w_velocity[0]**2 + w_velocity[1]**2)
-                v_m_mag = math.sqrt(m_velocity[0]**2 + m_velocity[1]**2)
-                
-                if v_w_mag * v_m_mag > 0:
-                    dot_product = w_velocity[0]*m_velocity[0] + w_velocity[1]*m_velocity[1]
-                    cos_theta = max(0.0, dot_product / (v_w_mag * v_m_mag))
+                # Approach alignment: cosine between the worker->machine line of sight and the
+                # relative velocity of the worker w.r.t. the machine. 1.0 = closing head-on,
+                # 0.0 = moving tangentially or apart. Using relative motion (not the angle between
+                # the two absolute velocities) correctly scores head-on approaches, which have
+                # opposite absolute velocities, and single-mover approaches (one party stationary).
+                rel_px = m_centroid[0] - w_centroid[0]
+                rel_py = m_centroid[1] - w_centroid[1]
+                rel_vx = w_velocity[0] - m_velocity[0]
+                rel_vy = w_velocity[1] - m_velocity[1]
+                rel_p_mag = math.hypot(rel_px, rel_py)
+                rel_v_mag = math.hypot(rel_vx, rel_vy)
+                if rel_p_mag > 0 and rel_v_mag > 0:
+                    cos_theta = max(0.0, (rel_px * rel_vx + rel_py * rel_vy) / (rel_p_mag * rel_v_mag))
                 else:
                     cos_theta = 0.0
 

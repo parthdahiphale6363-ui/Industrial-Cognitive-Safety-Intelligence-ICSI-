@@ -4,7 +4,7 @@ icsi/condition/state_machine.py — State machine for worker condition.
 import json
 import logging
 import os
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Any
 import cv2
 import numpy as np
 
@@ -228,3 +228,8 @@ class ConditionStateMachine:
                 
     def get_alerts(self):
         return self.alerts
+
+    def get_state(self, track_id: str):
+        """Current condition state of a track (UPRIGHT, FALL_DETECTED, ...) or None if untracked."""
+        trk = self.tracks.get(track_id)
+        return trk["state"] if trk else None

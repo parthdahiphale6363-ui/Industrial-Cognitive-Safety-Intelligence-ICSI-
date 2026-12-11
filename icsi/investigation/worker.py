@@ -4,14 +4,13 @@ icsi/investigation/worker.py — Background processor for video investigation.
 import asyncio
 import logging
 import os
-import time
 
 from icsi.investigation.store import get_job_store
 from icsi.investigation.stitching import compute_track_stitching
 from icsi.events.store import get_event_store
-from icsi.events.scene_export import build_scene_frame, detect_violations_from_workers
+from icsi.events.scene_export import PPEViolationEpisodes, build_scene_frame
 from icsi.yolo_detector import get_detector
-from icsi.tracker import get_tracker
+from icsi.tracker import ByteTracker
 from icsi.investigation.report import generate_report
 
 from icsi.condition.pose import PoseAnalyzer
@@ -54,8 +53,7 @@ async def run_investigation_job(job_id: str, max_fps: float = 5.0) -> None:
     frame_stride = max(1, int(src_fps / max_fps))
     
     detector = get_detector()
-    tracker = get_tracker()
-    tracker.reset()
+    tracker = ByteTracker()  # own tracker: never disturb live camera tracking
     
     pose_analyzer = PoseAnalyzer()
     state_machine = ConditionStateMachine(fps=(src_fps / frame_stride))
@@ -64,6 +62,7 @@ async def run_investigation_job(job_id: str, max_fps: float = 5.0) -> None:
     video_record = event_store.create_video({"filename": os.path.basename(video_path), "fps": src_fps})
     video_id = video_record["id"]
     
+    ppe_episodes = PPEViolationEpisodes(video_id=video_id, zone="Video Upload")
     frame_idx = 0
     processed_count = 0
     alert_tasks = []
@@ -90,6 +89,8 @@ async def run_investigation_job(job_id: str, max_fps: float = 5.0) -> None:
             # 3. Pose & Condition
             tracked_workers = pose_analyzer.analyze_poses(frame, tracked_workers)
             state_machine.update(tracked_workers, timestamp_s)
+            for w in tracked_workers:
+                w["condition_state"] = state_machine.get_state(w["worker_id"])
             new_alerts = list(state_machine.get_alerts())
             if new_alerts:
                 # Add to alert_tasks to await later
@@ -99,8 +100,8 @@ async def run_investigation_job(job_id: str, max_fps: float = 5.0) -> None:
             scene_frame = build_scene_frame(tracked_workers, timestamp_s, video_id, frame_idx)
             event_store.ingest_frame(scene_frame)
             
-            violation_specs = detect_violations_from_workers(tracked_workers, timestamp_s, video_id, "Video Upload")
-            for spec in violation_specs:
+            # One PPE event per continuous violation episode, not one per frame
+            for spec in ppe_episodes.update(tracked_workers, timestamp_s):
                 event_store.create_event(spec)
                 
             # 5. Upsert tracks
@@ -120,17 +121,20 @@ async def run_investigation_job(job_id: str, max_fps: float = 5.0) -> None:
                 job_store.update_job(job_id, progress=progress)
                 await asyncio.sleep(0) # yield to event loop
                 
-        # 6. Track Stitching
-        job_store.update_job(job_id, progress=0.92)
-        stitching_map = compute_track_stitching(video_id)
-        
-        # 7. Generate Report
-        job_store.update_job(job_id, progress=0.95)
-        report_data = generate_report(video_id, stitching_map)
-        
-        # 8. Wait for alert tasks to finish
+        for spec in ppe_episodes.flush():
+            event_store.create_event(spec)
+
+        # 6. Wait for condition-alert persistence (falls, unresponsive) so the report sees them
         if alert_tasks:
             await asyncio.gather(*alert_tasks, return_exceptions=True)
+
+        # 7. Track Stitching
+        job_store.update_job(job_id, progress=0.92)
+        stitching_map = compute_track_stitching(video_id)
+
+        # 8. Generate Report
+        job_store.update_job(job_id, progress=0.95)
+        report_data = generate_report(video_id, stitching_map)
         
         job_store.update_job(job_id, status="COMPLETED", progress=1.0, result=report_data)
         

@@ -1,7 +1,7 @@
 """
 icsi/investigation/models.py — SQLAlchemy ORM for background jobs.
 """
-from sqlalchemy import Column, Float, Integer, String, Text
+from sqlalchemy import Column, Float, String, Text
 from icsi.events.models import Base
 
 class Job(Base):

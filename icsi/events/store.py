@@ -21,23 +21,24 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Optional, Union
 
-from sqlalchemy import create_engine, select, asc
+from sqlalchemy import asc, create_engine, desc, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from icsi.events.models import Base, Event, Evidence, RuleHit, SceneFrame, Track, Video
+from icsi.events.models import Base, Event, Evidence, SceneFrame, Track, Video
+
+_CHAIN_LOCK = threading.Lock()
 
 logger = logging.getLogger("icsi.events.store")
 
-_DEFAULT_DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "data",
-    "icsi_events.db",
-)
+from icsi.paths import data_path
+
+_DEFAULT_DB_PATH = data_path("icsi_events.db")
 _DEFAULT_DB_URL = f"sqlite:///{_DEFAULT_DB_PATH}"
 
 
@@ -167,6 +168,22 @@ class EventStore:
             row = s.get(Video, video_id)
             return _row_to_dict(row) if row else None
 
+    def find_latest_video(self, filename: str) -> Optional[Dict[str, Any]]:
+        """
+        Most recent analysed video whose stored filename is `filename`, or an upload of it
+        (uploads are stored as '<uuid>_<filename>').
+        """
+        literal = filename.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._session() as s:
+            stmt = (
+                select(Video)
+                .where(or_(Video.filename == filename, Video.filename.like(f"%\\_{literal}", escape="\\")))
+                .order_by(desc(Video.created_at))
+                .limit(1)
+            )
+            row = s.execute(stmt).scalars().first()
+            return _row_to_dict(row) if row else None
+
     # ------------------------------------------------------------------
     # Tracks
     # ------------------------------------------------------------------
@@ -259,17 +276,27 @@ class EventStore:
             d["relations"] = json.loads(d.pop("relations_json", "[]"))
             return d
 
+    def get_scene_frames(self, video_id: str) -> List[Dict[str, Any]]:
+        """All scene frames of a video in time order (entities_json left serialized)."""
+        with self._session() as s:
+            stmt = select(SceneFrame).where(SceneFrame.video_id == video_id).order_by(asc(SceneFrame.timestamp_s))
+            return [_row_to_dict(r) for r in s.execute(stmt).scalars().all()]
+
     # ------------------------------------------------------------------
     # Events (with hash chain)
     # ------------------------------------------------------------------
+
+    def _get_last_event(self, session: Session) -> Optional[Event]:
+        """The most recently chained event, or None if the store is empty."""
+        stmt = select(Event).order_by(Event.created_at.desc()).limit(1)
+        return session.execute(stmt).scalars().first()
 
     def _get_last_content_hash(self, session: Session) -> str:
         """
         Return the content_hash of the most recently created event,
         or "GENESIS" if no events exist yet.
         """
-        stmt = select(Event).order_by(Event.created_at.desc()).limit(1)
-        last = session.execute(stmt).scalars().first()
+        last = self._get_last_event(session)
         if last and last.content_hash:
             return last.content_hash
         return "GENESIS"
@@ -306,10 +333,17 @@ class EventStore:
 
         content_hash = _compute_content_hash(event_dict)
         event_dict["content_hash"] = content_hash
-        event_dict["created_at"] = now
 
-        with self._session() as s:
-            event_dict["prev_hash"] = self._get_last_content_hash(s)
+        # The chain is ordered by created_at. Under one lock, link to the previous event and
+        # make created_at strictly increasing: several events raised in the same frame can
+        # share a time.time() value (coarse clock on Windows), and concurrent writers must
+        # not both link to the same parent.
+        with _CHAIN_LOCK, self._session() as s:
+            last = self._get_last_event(s)
+            event_dict["prev_hash"] = last.content_hash if last and last.content_hash else "GENESIS"
+            if last is not None and last.created_at is not None and now <= last.created_at:
+                now = last.created_at + 1e-6
+            event_dict["created_at"] = now
             row = Event(
                 id=event_dict["id"],
                 video_id=event_dict["video_id"],
@@ -344,6 +378,13 @@ class EventStore:
             d["track_ids"] = json.loads(d.pop("track_ids_json", "[]"))
             return d
 
+    def count_events_by_severity(self) -> Dict[str, int]:
+        """Return {severity: count} over all stored events, computed in SQL."""
+        from sqlalchemy import func
+        with self._session() as s:
+            rows = s.execute(select(Event.severity, func.count()).group_by(Event.severity)).all()
+            return {str(sev or "UNKNOWN"): int(n) for sev, n in rows}
+
     def query_events(
         self,
         event_type: Optional[str] = None,
@@ -352,14 +393,19 @@ class EventStore:
         t_start: Optional[float] = None,
         t_end: Optional[float] = None,
         video_id: Optional[str] = None,
-        severity: Optional[str] = None,
-        limit: int = 200,
+        severity: Optional[Union[str, List[str]]] = None,
+        limit: Optional[int] = 200,
     ) -> List[Dict[str, Any]]:
         """
-        Query events with optional filters.
+        Query events with optional filters, most recently recorded first.
 
-        All filters are ANDed.
+        All filters are ANDed and applied in SQL before ``limit``.
         track_id filter checks if the track is in the JSON track_ids list.
+        ``limit=None`` returns every matching event.
+
+        Results are ordered by ``created_at`` (record time). ``start_t`` is not a
+        usable global ordering: video-upload events use seconds from the start of
+        the clip while live events use Unix epoch seconds.
         """
         with self._session() as s:
             stmt = select(Event)
@@ -374,8 +420,16 @@ class EventStore:
             if video_id:
                 stmt = stmt.where(Event.video_id == video_id)
             if severity:
-                stmt = stmt.where(Event.severity == severity)
-            stmt = stmt.order_by(Event.start_t.desc()).limit(limit)
+                if isinstance(severity, (list, tuple, set)):
+                    stmt = stmt.where(Event.severity.in_(list(severity)))
+                else:
+                    stmt = stmt.where(Event.severity == severity)
+            if track_id:
+                # Coarse SQL prefilter on the JSON text; exact membership is re-checked below.
+                stmt = stmt.where(Event.track_ids_json.contains(json.dumps(track_id)))
+            stmt = stmt.order_by(Event.created_at.desc(), Event.start_t.desc())
+            if limit is not None:
+                stmt = stmt.limit(limit)
 
             rows = s.execute(stmt).scalars().all()
             results = []
